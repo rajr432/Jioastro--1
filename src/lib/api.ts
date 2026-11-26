@@ -1,4 +1,5 @@
 import {
+  CashfreeCreateOrderResult,
   ConsultantType,
   ConsultationSession,
   KundliData,
@@ -26,6 +27,60 @@ export function buildKundliContext(chart: KundliData | null) {
     nakshatra: `${chart.janmaNakshatraEn} (Pada ${chart.janmaNakshatraPada}, Lord: ${chart.janmaNakshatraLord})`,
     planetsSummary,
   };
+}
+
+export async function createCashfreeOrder(params: {
+  consultantType: ConsultantType;
+  consultantId: string;
+  consultantName: string;
+  minutes: number;
+  chart?: KundliData | null;
+  customerPhone?: string;
+  customerEmail?: string;
+  extendSessionId?: string;
+}): Promise<CashfreeCreateOrderResult> {
+  const resp = await fetch('/api/payments/cashfree/create-order', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      consultantType: params.consultantType,
+      consultantId: params.consultantId,
+      consultantName: params.consultantName,
+      minutes: params.minutes,
+      birthSummary: params.chart ? buildKundliContext(params.chart) : undefined,
+      customerPhone: params.customerPhone,
+      customerEmail: params.customerEmail,
+      extendSessionId: params.extendSessionId,
+    }),
+  });
+
+  const data = (await resp.json()) as Partial<CashfreeCreateOrderResult> & { error?: string };
+  if (!resp.ok || !data.orderId || !data.paymentSessionId) {
+    throw new Error(data.error || `Unable to create Cashfree payment order (${resp.status})`);
+  }
+
+  return data as CashfreeCreateOrderResult;
+}
+
+export async function verifyCashfreeOrder(params: {
+  orderId: string;
+  sandboxConfirm?: boolean;
+}): Promise<ConsultationSession> {
+  const resp = await fetch('/api/payments/cashfree/verify', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+
+  const data = (await resp.json()) as {
+    paid?: boolean;
+    session?: ConsultationSession;
+    error?: string;
+  };
+  if (!resp.ok || !data.paid || !data.session) {
+    throw new Error(data.error || `Cashfree payment verification failed (${resp.status})`);
+  }
+  return data.session;
 }
 
 export async function createPaidSession(params: {
@@ -184,7 +239,9 @@ Planets: ${ctx.planetsSummary}`;
 
 export async function getApiHealth(): Promise<{
   geminiConfigured: boolean;
-  supabaseConfigured: boolean;
+  firebaseConfigured: boolean;
+  cashfreeConfigured?: boolean;
+  cashfreeEnv?: 'sandbox' | 'production';
   ratePerMinInr?: number;
 }> {
   try {
@@ -192,12 +249,20 @@ export async function getApiHealth(): Promise<{
     if (resp.ok) {
       return (await resp.json()) as {
         geminiConfigured: boolean;
-        supabaseConfigured: boolean;
+        firebaseConfigured: boolean;
+        cashfreeConfigured?: boolean;
+        cashfreeEnv?: 'sandbox' | 'production';
         ratePerMinInr?: number;
       };
     }
   } catch {
     // ignore network error
   }
-  return { geminiConfigured: false, supabaseConfigured: false, ratePerMinInr: 101 };
+  return {
+    geminiConfigured: false,
+    firebaseConfigured: true,
+    cashfreeConfigured: false,
+    cashfreeEnv: 'sandbox',
+    ratePerMinInr: 101,
+  };
 }

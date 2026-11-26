@@ -20,8 +20,9 @@ interface ServerConsultationSession {
   minutes: number;
   ratePerMin: number;
   amountInr: number;
-  paymentMethod: 'upi' | 'card' | 'wallet';
+  paymentMethod: 'cashfree' | 'upi' | 'card' | 'wallet';
   paymentRef: string;
+  orderId?: string;
   birthSummary: {
     name: string;
     dob: string;
@@ -38,10 +39,136 @@ interface ServerConsultationSession {
   messages: Array<{ role: 'user' | 'assistant'; content: string; timestamp: string }>;
 }
 
+interface PendingCashfreeOrder {
+  orderId: string;
+  paymentSessionId: string;
+  consultantType: 'ai' | 'astrologer';
+  consultantId: string;
+  consultantName: string;
+  minutes: number;
+  amountInr: number;
+  birthSummary: ServerConsultationSession['birthSummary'];
+  extendSessionId?: string;
+  cashfreeConfigured: boolean;
+  status: 'PENDING' | 'PAID';
+  unlockedSessionId?: string;
+  createdAt: number;
+}
+
 const activeSessions = new Map<string, ServerConsultationSession>();
+const pendingOrders = new Map<string, PendingCashfreeOrder>();
+const guestContactMessages: Array<{
+  id: string;
+  name: string;
+  email: string;
+  subject: string;
+  message: string;
+  createdAt: string;
+}> = [];
 
 function getRemainingSeconds(session: ServerConsultationSession): number {
   return Math.max(0, Math.ceil((session.expiresAt - Date.now()) / 1000));
+}
+
+function getCashfreeConfig() {
+  const clientId = (process.env.CASHFREE_CLIENT_ID || process.env.CASHFREE_APP_ID || '')
+    .replace(/\s+/g, '');
+  const clientSecret = (process.env.CASHFREE_CLIENT_SECRET || process.env.CASHFREE_SECRET_KEY || '')
+    .replace(/\s+/g, '');
+  const explicitEnv = process.env.CASHFREE_ENV?.trim().toLowerCase();
+
+  const keyType: 'production_key' | 'sandbox_key' | 'custom_key' | 'missing' = !clientSecret
+    ? 'missing'
+    : clientSecret.startsWith('cfsk_ma_prod_')
+      ? 'production_key'
+      : clientSecret.startsWith('cfsk_ma_test_')
+        ? 'sandbox_key'
+        : 'custom_key';
+
+  const envMode: 'sandbox' | 'production' =
+    keyType === 'production_key'
+      ? 'production'
+      : keyType === 'sandbox_key'
+        ? 'sandbox'
+        : explicitEnv === 'production'
+          ? 'production'
+          : 'sandbox';
+
+  const baseUrl =
+    envMode === 'production'
+      ? 'https://api.cashfree.com/pg'
+      : 'https://sandbox.cashfree.com/pg';
+  return {
+    configured: Boolean(clientId && clientSecret),
+    clientId,
+    clientSecret,
+    envMode,
+    keyType,
+    baseUrl,
+  };
+}
+
+function sanitizeBirthSummary(raw: Record<string, unknown> | undefined) {
+  if (!raw || typeof raw.name !== 'string' || !raw.name.trim()) {
+    return null;
+  }
+  return {
+    name: String(raw.name).trim().slice(0, 120),
+    dob: String(raw.dob || ''),
+    birthTime: String(raw.birthTime || ''),
+    location: String(raw.location || ''),
+    lagna: String(raw.lagna || ''),
+    moonRashi: String(raw.moonRashi || ''),
+    sunRashi: String(raw.sunRashi || ''),
+    nakshatra: String(raw.nakshatra || ''),
+    planetsSummary: String(raw.planetsSummary || ''),
+  };
+}
+
+function fulfillPaidOrder(
+  order: PendingCashfreeOrder,
+  paymentRef: string
+): ServerConsultationSession | null {
+  if (order.unlockedSessionId) {
+    return activeSessions.get(order.unlockedSessionId) || null;
+  }
+
+  if (order.extendSessionId) {
+    const existing = activeSessions.get(order.extendSessionId);
+    if (!existing) return null;
+    const baseTime = Math.max(Date.now(), existing.expiresAt);
+    existing.expiresAt = baseTime + order.minutes * 60 * 1000;
+    existing.minutes += order.minutes;
+    existing.amountInr += order.amountInr;
+    existing.paymentRef = paymentRef;
+    order.status = 'PAID';
+    order.unlockedSessionId = existing.id;
+    return existing;
+  }
+
+  const now = Date.now();
+  const id = `JIO-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+  const session: ServerConsultationSession = {
+    id,
+    consultantType: order.consultantType,
+    consultantId: order.consultantId,
+    consultantName: order.consultantName,
+    minutes: order.minutes,
+    ratePerMin: RATE_PER_MIN_INR,
+    amountInr: order.amountInr,
+    paymentMethod: 'cashfree',
+    paymentRef,
+    orderId: order.orderId,
+    birthSummary: order.birthSummary,
+    startedAt: now,
+    expiresAt: now + order.minutes * 60 * 1000,
+    messages: [],
+  };
+
+  activeSessions.set(id, session);
+  order.status = 'PAID';
+  order.unlockedSessionId = id;
+  return session;
 }
 
 function getGeminiClient(): GoogleGenAI | null {
@@ -85,27 +212,463 @@ async function generateTextWithFallback(
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '1mb' }));
+  app.use(
+    express.json({
+      limit: '1mb',
+      verify: (req, _res, buf) => {
+        (req as express.Request & { rawBody?: Buffer }).rawBody = buf;
+      },
+    })
+  );
 
   app.get('/api/health', (_req, res) => {
     const geminiConfigured = Boolean(getGeminiClient());
-    const supabaseConfigured = Boolean(
-      process.env.VITE_SUPABASE_URL && process.env.VITE_SUPABASE_ANON_KEY
+    const firebaseConfigured = fs.existsSync(
+      path.resolve(__dirname, 'firebase-applet-config.json')
     );
+    const cf = getCashfreeConfig();
     res.json({
       ok: true,
       brand: 'JioAstro',
       domain: 'https://jioastro.org',
       geminiConfigured,
-      supabaseConfigured,
+      firebaseConfigured,
+      cashfreeConfigured: cf.configured,
+      cashfreeEnv: cf.envMode,
+      cashfreeKeyType: cf.keyType,
       ratePerMinInr: RATE_PER_MIN_INR,
       whatsappRechargeNumber: '919696823482',
       model: MODEL_NAME,
     });
   });
 
-  // Create a paid timed consultation session (₹101/min strictly computed on server)
+  app.post('/api/contact', (req, res) => {
+    const { name, email, subject, message } = req.body ?? {};
+    if (
+      typeof name !== 'string' ||
+      !name.trim() ||
+      typeof email !== 'string' ||
+      !email.trim() ||
+      typeof subject !== 'string' ||
+      !subject.trim() ||
+      typeof message !== 'string' ||
+      !message.trim()
+    ) {
+      res.status(400).json({ error: 'All contact fields are required.' });
+      return;
+    }
+
+    const entry = {
+      id: `MSG-${crypto.randomBytes(4).toString('hex').toUpperCase()}`,
+      name: name.trim().slice(0, 120),
+      email: email.trim().slice(0, 120),
+      subject: subject.trim().slice(0, 180),
+      message: message.trim().slice(0, 2000),
+      createdAt: new Date().toISOString(),
+    };
+    guestContactMessages.unshift(entry);
+    if (guestContactMessages.length > 100) {
+      guestContactMessages.length = 100;
+    }
+    res.status(201).json({ ok: true, id: entry.id });
+  });
+
+  app.get('/api/contact', async (req, res) => {
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!token) {
+      res.status(401).json({ error: 'Authorization Bearer token required.' });
+      return;
+    }
+
+    try {
+      const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { apiKey?: string };
+      if (!cfg.apiKey) {
+        res.status(503).json({ error: 'Firebase config unavailable.' });
+        return;
+      }
+
+      const lookupResp = await fetch(
+        `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(cfg.apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ idToken: token }),
+        }
+      );
+      const lookupData = (await lookupResp.json()) as {
+        users?: Array<{ email?: string; emailVerified?: boolean }>;
+      };
+      const caller = lookupData.users?.[0];
+      if (
+        !lookupResp.ok ||
+        !caller?.emailVerified ||
+        caller.email?.toLowerCase() !== 'usaa0218@gmail.com'
+      ) {
+        res.status(403).json({ error: 'Admin verification required.' });
+        return;
+      }
+
+      res.json({ messages: guestContactMessages });
+    } catch {
+      res.status(401).json({ error: 'Invalid authentication token.' });
+    }
+  });
+
+  // Cashfree PG v2023-08-01: Create payment order (server enforces ₹101/min pricing)
+  app.post('/api/payments/cashfree/create-order', async (req, res) => {
+    try {
+      const {
+        consultantType,
+        consultantId,
+        consultantName,
+        minutes,
+        birthSummary,
+        customerPhone,
+        customerEmail,
+        extendSessionId,
+      } = req.body ?? {};
+
+      const parsedMinutes = Number(minutes);
+      if (!Number.isInteger(parsedMinutes) || parsedMinutes < 1 || parsedMinutes > 180) {
+        res.status(400).json({ error: 'Minutes must be a whole number between 1 and 180.' });
+        return;
+      }
+
+      if (consultantType !== 'ai' && consultantType !== 'astrologer') {
+        res.status(400).json({ error: 'Invalid consultantType.' });
+        return;
+      }
+
+      let safeBirth = sanitizeBirthSummary(birthSummary);
+      if (extendSessionId) {
+        const existing = activeSessions.get(String(extendSessionId));
+        if (!existing) {
+          res.status(404).json({ error: 'Session to extend was not found.' });
+          return;
+        }
+        safeBirth = existing.birthSummary;
+      }
+
+      if (!safeBirth) {
+        res.status(400).json({ error: 'Complete birth details are required before payment.' });
+        return;
+      }
+
+      const amountInr = parsedMinutes * RATE_PER_MIN_INR;
+      const orderId = `JIO_CF_${crypto.randomBytes(6).toString('hex').toUpperCase()}`;
+      const cf = getCashfreeConfig();
+
+      const cleanedPhone = String(customerPhone || '').replace(/\D/g, '').slice(-10);
+      const safePhone = cleanedPhone.length === 10 ? cleanedPhone : '9999999999';
+      const safeEmail =
+        typeof customerEmail === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail.trim())
+          ? customerEmail.trim().slice(0, 120)
+          : 'consultation@jioastro.org';
+
+      const rawProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+      const safeProto = rawProto === 'http' ? 'http' : 'https';
+      const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || 'jioastro.org').split(',')[0].trim();
+      const safeHost = /^[a-zA-Z0-9.-]+(:\d+)?$/.test(rawHost) ? rawHost : 'jioastro.org';
+      let origin = `${safeProto}://${safeHost}`;
+      const cleanedAppUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
+      if (cleanedAppUrl && /^https?:\/\/[a-zA-Z0-9.-]+(:\d+)?$/.test(cleanedAppUrl)) {
+        origin = cleanedAppUrl;
+      }
+      if (cf.envMode === 'production' && (origin.startsWith('http://') || origin.includes('localhost') || origin.includes('127.0.0.1'))) {
+        origin = cleanedAppUrl.startsWith('https://') ? cleanedAppUrl : 'https://jioastro.org';
+      }
+      const returnUrl = `${origin}/ai-astrologer?cf_order_id={order_id}`;
+
+      if (cf.configured) {
+        const cfResp = await fetch(`${cf.baseUrl}/orders`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-api-version': '2023-08-01',
+            'x-client-id': cf.clientId,
+            'x-client-secret': cf.clientSecret,
+          },
+          body: JSON.stringify({
+            order_id: orderId,
+            order_amount: Number(amountInr.toFixed(2)),
+            order_currency: 'INR',
+            customer_details: {
+              customer_id: `cust_${crypto.randomBytes(4).toString('hex')}`,
+              customer_name: safeBirth.name,
+              customer_email: safeEmail,
+              customer_phone: safePhone,
+            },
+            order_meta: {
+              return_url: returnUrl,
+            },
+            order_note: `JioAstro ${parsedMinutes}-min consultation (${consultantName || consultantId})`,
+          }),
+        });
+
+        const cfData = (await cfResp.json()) as {
+          order_id?: string;
+          payment_session_id?: string;
+          message?: string;
+        };
+
+        if (!cfResp.ok || !cfData.payment_session_id) {
+          const isAuthFail =
+            cfResp.status === 401 ||
+            String(cfData.message || '').toLowerCase().includes('authentication');
+          res.status(502).json({
+            error: isAuthFail
+              ? `Cashfree authentication failed on ${cf.envMode} API. Please verify CASHFREE_CLIENT_ID and CASHFREE_CLIENT_SECRET in Settings → Secrets (with no extra spaces).`
+              : cfData.message || `Cashfree order creation failed (${cfResp.status}).`,
+          });
+          return;
+        }
+
+        const order: PendingCashfreeOrder = {
+          orderId: cfData.order_id || orderId,
+          paymentSessionId: cfData.payment_session_id,
+          consultantType,
+          consultantId: String(consultantId || 'acharya-jyoti-ai'),
+          consultantName: String(consultantName || 'Acharya Jyoti (Gemini AI)'),
+          minutes: parsedMinutes,
+          amountInr,
+          birthSummary: safeBirth,
+          extendSessionId: extendSessionId ? String(extendSessionId) : undefined,
+          cashfreeConfigured: true,
+          status: 'PENDING',
+          createdAt: Date.now(),
+        };
+        pendingOrders.set(order.orderId, order);
+
+        res.status(201).json({
+          orderId: order.orderId,
+          paymentSessionId: order.paymentSessionId,
+          amountInr: order.amountInr,
+          minutes: order.minutes,
+          cashfreeEnv: cf.envMode,
+          cashfreeConfigured: true,
+        });
+        return;
+      }
+
+      // Cashfree credentials not yet set in Secrets -> Preview Sandbox Test Checkout mode
+      const testSessionId = `session_sandbox_${crypto.randomBytes(8).toString('hex')}`;
+      const order: PendingCashfreeOrder = {
+        orderId,
+        paymentSessionId: testSessionId,
+        consultantType,
+        consultantId: String(consultantId || 'acharya-jyoti-ai'),
+        consultantName: String(consultantName || 'Acharya Jyoti (Gemini AI)'),
+        minutes: parsedMinutes,
+        amountInr,
+        birthSummary: safeBirth,
+        extendSessionId: extendSessionId ? String(extendSessionId) : undefined,
+        cashfreeConfigured: false,
+        status: 'PENDING',
+        createdAt: Date.now(),
+      };
+      pendingOrders.set(order.orderId, order);
+
+      res.status(201).json({
+        orderId: order.orderId,
+        paymentSessionId: order.paymentSessionId,
+        amountInr: order.amountInr,
+        minutes: order.minutes,
+        cashfreeEnv: 'sandbox',
+        cashfreeConfigured: false,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to initiate Cashfree order.',
+      });
+    }
+  });
+
+  // Cashfree PG v2023-08-01: Verify order payment server-side and unlock timed chat session
+  app.post('/api/payments/cashfree/verify', async (req, res) => {
+    try {
+      const orderId = typeof req.body?.orderId === 'string' ? req.body.orderId.trim() : '';
+      if (!orderId) {
+        res.status(400).json({ error: 'orderId is required.' });
+        return;
+      }
+
+      const order = pendingOrders.get(orderId);
+      if (!order) {
+        res.status(404).json({ error: 'Payment order not found or expired.' });
+        return;
+      }
+
+      if (order.status === 'PAID' && order.unlockedSessionId) {
+        const existingSession = activeSessions.get(order.unlockedSessionId);
+        if (existingSession) {
+          const remainingSeconds = getRemainingSeconds(existingSession);
+          res.json({
+            paid: true,
+            session: {
+              ...existingSession,
+              remainingSeconds,
+              isExpired: remainingSeconds <= 0,
+            },
+          });
+          return;
+        }
+      }
+
+      const cf = getCashfreeConfig();
+      let paymentRef = `CF-${order.orderId}`;
+
+      if (cf.configured || order.cashfreeConfigured) {
+        if (!cf.configured) {
+          res.status(503).json({ error: 'Cashfree server credentials are unavailable.' });
+          return;
+        }
+
+        const [orderResp, paymentsResp] = await Promise.all([
+          fetch(`${cf.baseUrl}/orders/${encodeURIComponent(orderId)}`, {
+            headers: {
+              'x-api-version': '2023-08-01',
+              'x-client-id': cf.clientId,
+              'x-client-secret': cf.clientSecret,
+            },
+          }),
+          fetch(`${cf.baseUrl}/orders/${encodeURIComponent(orderId)}/payments`, {
+            headers: {
+              'x-api-version': '2023-08-01',
+              'x-client-id': cf.clientId,
+              'x-client-secret': cf.clientSecret,
+            },
+          }),
+        ]);
+
+        const orderData = (await orderResp.json()) as {
+          order_status?: string;
+          order_amount?: number;
+          message?: string;
+        };
+        const paymentsData = (await paymentsResp.json()) as
+          | Array<{ payment_status?: string; cf_payment_id?: string | number; payment_amount?: number }>
+          | { message?: string };
+
+        const successPayment = Array.isArray(paymentsData)
+          ? paymentsData.find(
+              (p) => p.payment_status === 'SUCCESS' && Number(p.payment_amount || 0) >= order.amountInr
+            )
+          : undefined;
+
+        const isPaid =
+          orderResp.ok &&
+          (orderData.order_status === 'PAID' || Boolean(successPayment)) &&
+          Number(orderData.order_amount ?? 0) >= order.amountInr;
+
+        if (!isPaid) {
+          res.status(402).json({
+            paid: false,
+            status: orderData.order_status || 'ACTIVE',
+            error:
+              orderData.message ||
+              'Cashfree payment is not completed yet. Complete payment to unlock your session.',
+          });
+          return;
+        }
+
+        if (successPayment?.cf_payment_id) {
+          paymentRef = `CF-${successPayment.cf_payment_id}`;
+        }
+      } else {
+        // Preview sandbox test completion only when Cashfree keys are unconfigured
+        if (req.body?.sandboxConfirm !== true) {
+          res.status(402).json({
+            paid: false,
+            error: 'Please complete the Cashfree sandbox checkout confirmation.',
+          });
+          return;
+        }
+        paymentRef = `CF-SANDBOX-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+      }
+
+      const session = fulfillPaidOrder(order, paymentRef);
+      if (!session) {
+        res.status(404).json({ error: 'Target consultation session could not be activated.' });
+        return;
+      }
+
+      const remainingSeconds = getRemainingSeconds(session);
+      res.json({
+        paid: true,
+        session: {
+          ...session,
+          remainingSeconds,
+          isExpired: remainingSeconds <= 0,
+        },
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to verify Cashfree payment.',
+      });
+    }
+  });
+
+  // Cashfree Webhook endpoint with HMAC-SHA256 signature verification
+  app.post('/api/payments/cashfree/webhook', (req, res) => {
+    const cf = getCashfreeConfig();
+    if (!cf.configured) {
+      res.status(503).json({ error: 'Cashfree credentials not configured.' });
+      return;
+    }
+
+    const signature = req.headers['x-webhook-signature'];
+    const timestamp = req.headers['x-webhook-timestamp'];
+    const rawBody = (req as express.Request & { rawBody?: Buffer }).rawBody;
+
+    if (
+      typeof signature !== 'string' ||
+      typeof timestamp !== 'string' ||
+      !rawBody
+    ) {
+      res.status(400).json({ error: 'Missing webhook signature headers.' });
+      return;
+    }
+
+    const payloadToSign = timestamp + rawBody.toString('utf8');
+    const expectedSig = crypto
+      .createHmac('sha256', cf.clientSecret)
+      .update(payloadToSign)
+      .digest('base64');
+
+    const sigBuf = Buffer.from(signature);
+    const expBuf = Buffer.from(expectedSig);
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+      res.status(401).json({ error: 'Invalid Cashfree webhook signature.' });
+      return;
+    }
+
+    const eventData = req.body?.data;
+    const orderId = eventData?.order?.order_id;
+    const paymentStatus = eventData?.payment?.payment_status;
+    const cfPaymentId = eventData?.payment?.cf_payment_id;
+    const paymentAmount = Number(eventData?.payment?.payment_amount || 0);
+
+    if (typeof orderId === 'string' && paymentStatus === 'SUCCESS') {
+      const order = pendingOrders.get(orderId);
+      if (order && paymentAmount >= order.amountInr) {
+        fulfillPaidOrder(order, cfPaymentId ? `CF-${cfPaymentId}` : `CF-${orderId}`);
+      }
+    }
+
+    res.json({ received: true });
+  });
+
+  // Legacy direct session creation (blocked whenever Cashfree keys are configured)
   app.post('/api/sessions/create', (req, res) => {
+    if (getCashfreeConfig().configured) {
+      res.status(403).json({
+        error: 'Cashfree Payment Gateway is enabled. Complete Cashfree payment to unlock chat.',
+      });
+      return;
+    }
+
     const {
       consultantType,
       consultantId,
@@ -126,13 +689,14 @@ async function startServer() {
       return;
     }
 
-    if (!birthSummary || typeof birthSummary.name !== 'string' || !birthSummary.name.trim()) {
+    const safeBirth = sanitizeBirthSummary(birthSummary);
+    if (!safeBirth) {
       res.status(400).json({ error: 'Complete birth details are required before payment.' });
       return;
     }
 
-    const allowedMethods = ['upi', 'card', 'wallet'];
-    const method = allowedMethods.includes(paymentMethod) ? paymentMethod : 'upi';
+    const allowedMethods = ['cashfree', 'upi', 'card', 'wallet'];
+    const method = allowedMethods.includes(paymentMethod) ? paymentMethod : 'cashfree';
 
     const now = Date.now();
     const amountInr = parsedMinutes * RATE_PER_MIN_INR;
@@ -149,17 +713,7 @@ async function startServer() {
       amountInr,
       paymentMethod: method,
       paymentRef,
-      birthSummary: {
-        name: String(birthSummary.name).slice(0, 120),
-        dob: String(birthSummary.dob || ''),
-        birthTime: String(birthSummary.birthTime || ''),
-        location: String(birthSummary.location || ''),
-        lagna: String(birthSummary.lagna || ''),
-        moonRashi: String(birthSummary.moonRashi || ''),
-        sunRashi: String(birthSummary.sunRashi || ''),
-        nakshatra: String(birthSummary.nakshatra || ''),
-        planetsSummary: String(birthSummary.planetsSummary || ''),
-      },
+      birthSummary: safeBirth,
       startedAt: now,
       expiresAt: now + parsedMinutes * 60 * 1000,
       messages: [],
@@ -193,6 +747,12 @@ async function startServer() {
   });
 
   app.post('/api/sessions/:id/extend', (req, res) => {
+    if (getCashfreeConfig().configured) {
+      res.status(403).json({
+        error: 'Cashfree Payment Gateway is enabled. Complete Cashfree payment to extend minutes.',
+      });
+      return;
+    }
     const session = activeSessions.get(req.params.id);
     if (!session) {
       res.status(404).json({ error: 'Consultation session not found.' });

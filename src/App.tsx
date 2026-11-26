@@ -2,6 +2,7 @@ import React from 'react';
 import { BrowserRouter, Link, Route, Routes } from 'react-router-dom';
 import { AuthProvider } from './contexts/AuthContext';
 import { LanguageProvider } from './contexts/LanguageContext';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { StarfieldBackground } from './components/StarfieldBackground';
 import { Navbar } from './components/Navbar';
 import { Footer } from './components/Footer';
@@ -37,39 +38,41 @@ const NotFoundPage: React.FC = () => (
 
 export default function App() {
   return (
-    <LanguageProvider>
-      <AuthProvider>
-        <BrowserRouter>
-          <div className="relative min-h-screen flex flex-col">
-            <StarfieldBackground />
-            <Navbar />
-            <main className="relative z-10 mx-auto w-full max-w-7xl flex-1 px-4 py-8 sm:py-10">
-              <Routes>
-                <Route path="/" element={<HomePage />} />
-                <Route path="/kundli" element={<KundliPage />} />
-                <Route path="/matching" element={<MatchingPage />} />
-                <Route path="/panchang" element={<PanchangPage />} />
-                <Route path="/horoscope" element={<HoroscopePage />} />
-                <Route path="/life-astrology" element={<LifeAstrologyPage />} />
-                <Route path="/astrologers" element={<AstrologersPage />} />
-                <Route path="/ai-astrologer" element={<AiAstrologerPage />} />
-                <Route path="/reports" element={<ReportsPage />} />
-                <Route path="/zodiac" element={<ZodiacListPage />} />
-                <Route path="/zodiac/:sign" element={<ZodiacDetailPage />} />
-                <Route path="/auth" element={<AuthPage />} />
-                <Route path="/dashboard" element={<DashboardPage />} />
-                <Route path="/admin" element={<AdminPage />} />
-                <Route path="/about" element={<AboutPage />} />
-                <Route path="/contact" element={<ContactPage />} />
-                <Route path="/privacy" element={<PrivacyPolicyPage />} />
-                <Route path="/terms" element={<TermsPage />} />
-                <Route path="*" element={<NotFoundPage />} />
-              </Routes>
-            </main>
-            <Footer />
-          </div>
-        </BrowserRouter>
-      </AuthProvider>
-    </LanguageProvider>
+    <ErrorBoundary>
+      <LanguageProvider>
+        <AuthProvider>
+          <BrowserRouter>
+            <div className="relative min-h-screen flex flex-col">
+              <StarfieldBackground />
+              <Navbar />
+              <main className="relative z-10 mx-auto w-full max-w-7xl flex-1 px-4 py-8 sm:py-10">
+                <Routes>
+                  <Route path="/" element={<HomePage />} />
+                  <Route path="/kundli" element={<KundliPage />} />
+                  <Route path="/matching" element={<MatchingPage />} />
+                  <Route path="/panchang" element={<PanchangPage />} />
+                  <Route path="/horoscope" element={<HoroscopePage />} />
+                  <Route path="/life-astrology" element={<LifeAstrologyPage />} />
+                  <Route path="/astrologers" element={<AstrologersPage />} />
+                  <Route path="/ai-astrologer" element={<AiAstrologerPage />} />
+                  <Route path="/reports" element={<ReportsPage />} />
+                  <Route path="/zodiac" element={<ZodiacListPage />} />
+                  <Route path="/zodiac/:sign" element={<ZodiacDetailPage />} />
+                  <Route path="/auth" element={<AuthPage />} />
+                  <Route path="/dashboard" element={<DashboardPage />} />
+                  <Route path="/admin" element={<AdminPage />} />
+                  <Route path="/about" element={<AboutPage />} />
+                  <Route path="/contact" element={<ContactPage />} />
+                  <Route path="/privacy" element={<PrivacyPolicyPage />} />
+                  <Route path="/terms" element={<TermsPage />} />
+                  <Route path="*" element={<NotFoundPage />} />
+                </Routes>
+              </main>
+              <Footer />
+            </div>
+          </BrowserRouter>
+        </AuthProvider>
+      </LanguageProvider>
+    </ErrorBoundary>
   );
 }

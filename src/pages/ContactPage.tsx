@@ -5,11 +5,13 @@ import {
   WHATSAPP_DISPLAY_NUMBER,
   buildWhatsAppRechargeUrl,
 } from '../lib/astrology/astrologers';
+import { useAuth } from '../contexts/AuthContext';
 import { useLanguage } from '../contexts/LanguageContext';
 import { SEOHead } from '../components/SEOHead';
 
 export const ContactPage: React.FC = () => {
   const { lang } = useLanguage();
+  const { user } = useAuth();
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [subject, setSubject] = useState('');
@@ -24,17 +26,24 @@ export const ContactPage: React.FC = () => {
       return;
     }
     setError('');
-    await submitContactMessage({
-      name: name.trim(),
-      email: email.trim(),
-      subject: subject.trim(),
-      message: message.trim(),
-    });
-    setSubmitted(true);
-    setName('');
-    setEmail('');
-    setSubject('');
-    setMessage('');
+    try {
+      await submitContactMessage(
+        {
+          name: name.trim(),
+          email: email.trim(),
+          subject: subject.trim(),
+          message: message.trim(),
+        },
+        user?.id
+      );
+      setSubmitted(true);
+      setName('');
+      setEmail('');
+      setSubject('');
+      setMessage('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to send message right now.');
+    }
   };
 
   return (

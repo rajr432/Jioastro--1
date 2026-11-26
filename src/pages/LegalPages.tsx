@@ -24,8 +24,8 @@ export const PrivacyPolicyPage: React.FC = () => {
         </p>
         <p>
           {lang === 'hi'
-            ? 'जब Supabase कॉन्फ़िगर होता है, तो आपका डेटा Row-Level Security (RLS) के अंतर्गत सुरक्षित रहता है। सभी AI अनुरोध सुरक्षित सर्वर-साइड API रूट के माध्यम से भेजे जाते हैं।'
-            : 'When Supabase is configured, saved charts, chat history, and reports are protected under Row-Level Security (RLS) so only you can access your records. All AI requests pass through secure server-side endpoints without exposing API keys.'}
+            ? 'आपका डेटा Firebase Authentication और Cloud Firestore सुरक्षा नियमों के अंतर्गत सुरक्षित रहता है। सभी AI और पेमेंट अनुरोध सुरक्षित सर्वर-साइड API रूट के माध्यम से भेजे जाते हैं।'
+            : 'Saved birth charts, chat history, and personalized reports are secured via Firebase Authentication and strict Cloud Firestore Security Rules so only you can access your records. All AI and payment requests pass through secure server-side endpoints without exposing API keys.'}
         </p>
         <p>
           {lang === 'hi'

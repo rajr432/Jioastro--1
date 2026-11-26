@@ -157,7 +157,16 @@ export interface CmsAnnouncement {
 }
 
 export type ConsultantType = 'ai' | 'astrologer';
-export type PaymentMethod = 'upi' | 'card' | 'wallet';
+export type PaymentMethod = 'cashfree' | 'upi' | 'card' | 'wallet';
+
+export interface CashfreeCreateOrderResult {
+  orderId: string;
+  paymentSessionId: string;
+  amountInr: number;
+  minutes: number;
+  cashfreeEnv: 'sandbox' | 'production';
+  cashfreeConfigured: boolean;
+}
 
 export interface AstrologerProfile {
   id: string;
@@ -190,6 +199,18 @@ export interface ConsultationSession {
   amountInr: number;
   paymentMethod: PaymentMethod;
   paymentRef: string;
+  orderId?: string;
+  birthSummary?: {
+    name: string;
+    dob: string;
+    birthTime: string;
+    location: string;
+    lagna: string;
+    moonRashi: string;
+    sunRashi: string;
+    nakshatra: string;
+    planetsSummary: string;
+  };
   startedAt: number;
   expiresAt: number;
   remainingSeconds: number;

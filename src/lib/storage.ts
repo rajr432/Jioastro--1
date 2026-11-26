@@ -1,12 +1,24 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  query,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
 import { CmsAnnouncement, ChatSession, KundliData, SavedReport } from '../types/astro';
 import { calculateKundli } from './astrology/vedicEngine';
-import { supabase } from './supabase';
+import { OperationType, auth, db, handleFirestoreError } from './firebase';
 
 const CHARTS_KEY = 'jioastro_charts';
 const CHATS_KEY = 'jioastro_chats';
 const REPORTS_KEY = 'jioastro_reports';
 const CMS_KEY = 'jioastro_cms';
-const CONTACT_KEY = 'jioastro_contacts';
 
 const DEFAULT_DEMO_CHARTS: KundliData[] = [
   {
@@ -35,25 +47,47 @@ const DEFAULT_CMS: CmsAnnouncement[] = [
   },
   {
     key: 'service_ai',
-    titleEn: 'AI Jyotish Consultation Active',
-    titleHi: 'AI ज्योतिष परामर्श सक्रिय',
-    bodyEn: 'Attach any saved Kundli inside AI Astrologer for chart-grounded guidance.',
-    bodyHi: 'सटीक मार्गदर्शन के लिए AI ज्योतिषी चैट में अपनी कुंडली संलग्न करें।',
+    titleEn: 'Live Gemini AI & Vedic Acharyas (₹101/min)',
+    titleHi: 'लाइव Gemini AI और वैदिक आचार्य (₹101/मिनट)',
+    bodyEn: 'Enter your birth details, select minutes with Cashfree Checkout, and consult live.',
+    bodyHi: 'जन्म विवरण दर्ज करें, Cashfree से समय चुनें और तुरंत लाइव परामर्श प्राप्त करें।',
     isActive: true,
   },
 ];
 
+function sanitizeDocId(raw: string | undefined, prefix: string): string {
+  const cleaned = (raw || '').replace(/[^a-zA-Z0-9_-]/g, '-').replace(/^-+|-+$/g, '').slice(0, 120);
+  if (cleaned.length >= 1) return cleaned;
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function toIsoString(val: unknown): string {
+  if (val instanceof Timestamp) return val.toDate().toISOString();
+  if (typeof val === 'string') return val;
+  return new Date().toISOString();
+}
+
 export async function getSavedCharts(userId?: string): Promise<KundliData[]> {
-  if (supabase && userId && !userId.startsWith('demo-')) {
-    const { data, error } = await supabase
-      .from('birth_charts')
-      .select('*')
-      .eq('user_id', userId)
-      .order('created_at', { ascending: false });
-    if (!error && data) {
-      return data.map((row) => ({ ...(row.chart_payload as KundliData), id: row.id }));
+  if (userId) {
+    const path = `users/${userId}/charts`;
+    try {
+      const q = query(collection(db, path), where('userId', '==', userId));
+      const snap = await getDocs(q);
+      const list = snap.docs.map((d) => {
+        const data = d.data();
+        const payload = data.chartPayload as KundliData;
+        return {
+          ...payload,
+          id: d.id,
+          createdAt: toIsoString(data.createdAt),
+        };
+      });
+      return list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, path);
     }
   }
+
   const raw = localStorage.getItem(CHARTS_KEY);
   if (!raw) {
     localStorage.setItem(CHARTS_KEY, JSON.stringify(DEFAULT_DEMO_CHARTS));
@@ -63,34 +97,46 @@ export async function getSavedCharts(userId?: string): Promise<KundliData[]> {
 }
 
 export async function saveChart(chart: KundliData, userId?: string): Promise<KundliData> {
-  if (supabase && userId && !userId.startsWith('demo-')) {
-    const { data, error } = await supabase
-      .from('birth_charts')
-      .insert({
-        user_id: userId,
-        name: chart.input.name,
-        dob: chart.input.dob,
-        birth_time: chart.input.birthTime,
-        location_name: chart.input.locationName,
-        latitude: chart.input.latitude,
-        longitude: chart.input.longitude,
-        timezone_offset: chart.input.timezoneOffset,
-        lagna_rashi: chart.lagnaEn,
-        moon_rashi: chart.moonRashiEn,
-        nakshatra: chart.janmaNakshatraEn,
-        chart_payload: chart,
-      })
-      .select()
-      .single();
-    if (!error && data) {
-      return { ...chart, id: data.id };
+  const chartId = sanitizeDocId(chart.id, 'chart');
+
+  if (userId) {
+    const path = `users/${userId}/charts/${chartId}`;
+    const chartRef = doc(db, 'users', userId, 'charts', chartId);
+    const mutableFields = {
+      name: (chart.input.name.trim() || 'Birth Chart').slice(0, 120),
+      dob: chart.input.dob.slice(0, 20),
+      birthTime: chart.input.birthTime.slice(0, 10),
+      locationName: (chart.input.locationName.trim() || 'India').slice(0, 120),
+      latitude: Number(chart.input.latitude),
+      longitude: Number(chart.input.longitude),
+      timezoneOffset: Number(chart.input.timezoneOffset),
+      lagnaEn: chart.lagnaEn.slice(0, 80),
+      moonRashiEn: chart.moonRashiEn.slice(0, 80),
+      janmaNakshatraEn: chart.janmaNakshatraEn.slice(0, 80),
+      chartPayload: JSON.parse(JSON.stringify(chart)),
+    };
+    try {
+      const existingSnap = await getDoc(chartRef);
+      if (existingSnap.exists()) {
+        await updateDoc(chartRef, mutableFields);
+      } else {
+        await setDoc(chartRef, {
+          id: chartId,
+          userId,
+          ...mutableFields,
+          createdAt: serverTimestamp(),
+        });
+      }
+      return { ...chart, id: chartId, createdAt: new Date().toISOString() };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, path);
     }
   }
 
   const existing = await getSavedCharts();
   const saved: KundliData = {
     ...chart,
-    id: chart.id || `chart-${Date.now()}`,
+    id: chartId,
     createdAt: new Date().toISOString(),
   };
   localStorage.setItem(
@@ -101,68 +147,115 @@ export async function saveChart(chart: KundliData, userId?: string): Promise<Kun
 }
 
 export async function deleteChart(id: string, userId?: string): Promise<void> {
-  if (supabase && userId && !userId.startsWith('demo-')) {
-    await supabase.from('birth_charts').delete().eq('id', id).eq('user_id', userId);
+  if (userId) {
+    const safeId = sanitizeDocId(id, 'chart');
+    const path = `users/${userId}/charts/${safeId}`;
+    try {
+      await deleteDoc(doc(db, 'users', userId, 'charts', safeId));
+      return;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, path);
+    }
   }
+
   const existing = await getSavedCharts();
   localStorage.setItem(CHARTS_KEY, JSON.stringify(existing.filter((c) => c.id !== id)));
 }
 
 export async function getChatSessions(userId?: string): Promise<ChatSession[]> {
-  if (supabase && userId && !userId.startsWith('demo-')) {
-    const { data } = await supabase
-      .from('chat_sessions')
-      .select('*')
-      .eq('user_id', userId)
-      .order('updated_at', { ascending: false });
-    if (data) {
-      return data.map((r) => ({
-        id: r.id,
-        title: r.title,
-        chartId: r.chart_id,
-        messages: r.messages,
-        updatedAt: r.updated_at,
-      }));
+  if (userId) {
+    const path = `users/${userId}/chatSessions`;
+    try {
+      const q = query(collection(db, path), where('userId', '==', userId));
+      const snap = await getDocs(q);
+      const list = snap.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          title: String(data.title || 'Consultation'),
+          chartId: typeof data.chartId === 'string' ? data.chartId : undefined,
+          messages: Array.isArray(data.messages) ? data.messages : [],
+          updatedAt: toIsoString(data.updatedAt),
+        } as ChatSession;
+      });
+      return list.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, path);
     }
   }
+
   const raw = localStorage.getItem(CHATS_KEY);
   return raw ? JSON.parse(raw) : [];
 }
 
 export async function saveChatSession(session: ChatSession, userId?: string): Promise<void> {
-  if (supabase && userId && !userId.startsWith('demo-')) {
-    await supabase.from('chat_sessions').upsert({
-      id: session.id,
-      user_id: userId,
-      title: session.title,
-      chart_id: session.chartId || null,
-      messages: session.messages,
-      updated_at: new Date().toISOString(),
-    });
+  const sessionId = sanitizeDocId(session.id, 'chat');
+  const trimmedMessages = session.messages.slice(-60).map((m) => ({
+    id: String(m.id).slice(0, 64),
+    role: m.role === 'user' ? 'user' : 'assistant',
+    content: String(m.content).slice(0, 4000),
+    timestamp: String(m.timestamp),
+  }));
+
+  if (userId) {
+    const path = `users/${userId}/chatSessions/${sessionId}`;
+    const sessionRef = doc(db, 'users', userId, 'chatSessions', sessionId);
+    const mutableFields: Record<string, unknown> = {
+      title: (session.title.trim() || 'Astrology Consultation').slice(0, 180),
+      messages: trimmedMessages,
+      updatedAt: serverTimestamp(),
+    };
+    if (session.chartId) {
+      mutableFields.chartId = sanitizeDocId(session.chartId, 'chart');
+    }
+    try {
+      const existingSnap = await getDoc(sessionRef);
+      if (existingSnap.exists()) {
+        await updateDoc(sessionRef, mutableFields);
+      } else {
+        await setDoc(sessionRef, {
+          id: sessionId,
+          userId,
+          ...mutableFields,
+        });
+      }
+      return;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, path);
+    }
   }
+
   const existing = await getChatSessions();
-  const filtered = existing.filter((s) => s.id !== session.id);
-  localStorage.setItem(CHATS_KEY, JSON.stringify([session, ...filtered].slice(0, 20)));
+  const filtered = existing.filter((s) => s.id !== sessionId);
+  localStorage.setItem(
+    CHATS_KEY,
+    JSON.stringify([{ ...session, id: sessionId, messages: trimmedMessages }, ...filtered].slice(0, 20))
+  );
 }
 
 export async function getSavedReports(userId?: string): Promise<SavedReport[]> {
-  if (supabase && userId && !userId.startsWith('demo-')) {
-    const { data } = await supabase
-      .from('ai_reports')
-      .select('*')
-      .eq('user_id', userId)
-      .order('created_at', { ascending: false });
-    if (data) {
-      return data.map((r) => ({
-        id: r.id,
-        chartName: r.chart_name,
-        reportType: r.report_type,
-        language: r.language,
-        content: r.content,
-        createdAt: r.created_at,
-      }));
+  if (userId) {
+    const path = `users/${userId}/reports`;
+    try {
+      const q = query(collection(db, path), where('userId', '==', userId));
+      const snap = await getDocs(q);
+      const list = snap.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          chartName: String(data.chartName || ''),
+          reportType: data.reportType as SavedReport['reportType'],
+          language: data.language === 'hi' ? 'hi' : 'en',
+          content: String(data.content || ''),
+          createdAt: toIsoString(data.createdAt),
+        } as SavedReport;
+      });
+      return list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, path);
     }
   }
+
   const raw = localStorage.getItem(REPORTS_KEY);
   return raw ? JSON.parse(raw) : [];
 }
@@ -171,44 +264,56 @@ export async function saveReport(
   report: Omit<SavedReport, 'id' | 'createdAt'>,
   userId?: string
 ): Promise<SavedReport> {
+  const reportId = sanitizeDocId(undefined, 'rep');
   const newReport: SavedReport = {
     ...report,
-    id: `rep-${Date.now()}`,
+    id: reportId,
     createdAt: new Date().toISOString(),
   };
-  if (supabase && userId && !userId.startsWith('demo-')) {
-    const { data } = await supabase
-      .from('ai_reports')
-      .insert({
-        user_id: userId,
-        chart_name: report.chartName,
-        report_type: report.reportType,
+
+  if (userId) {
+    const path = `users/${userId}/reports/${reportId}`;
+    try {
+      await setDoc(doc(db, 'users', userId, 'reports', reportId), {
+        id: reportId,
+        userId,
+        chartName: report.chartName.trim().slice(0, 120),
+        reportType: report.reportType,
         language: report.language,
-        content: report.content,
-      })
-      .select()
-      .single();
-    if (data) newReport.id = data.id;
+        content: report.content.slice(0, 25000),
+        createdAt: serverTimestamp(),
+      });
+      return newReport;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, path);
+    }
   }
+
   const existing = await getSavedReports();
   localStorage.setItem(REPORTS_KEY, JSON.stringify([newReport, ...existing]));
   return newReport;
 }
 
 export async function getCmsAnnouncements(): Promise<CmsAnnouncement[]> {
-  if (supabase) {
-    const { data } = await supabase.from('cms_content').select('*');
-    if (data && data.length > 0) {
-      return data.map((r) => ({
-        key: r.key,
-        titleEn: r.title_en,
-        titleHi: r.title_hi,
-        bodyEn: r.body_en,
-        bodyHi: r.body_hi,
-        isActive: r.is_active,
-      }));
+  try {
+    const snap = await getDocs(collection(db, 'cmsAnnouncements'));
+    if (!snap.empty) {
+      return snap.docs.map((d) => {
+        const data = d.data();
+        return {
+          key: d.id,
+          titleEn: String(data.titleEn || ''),
+          titleHi: String(data.titleHi || ''),
+          bodyEn: String(data.bodyEn || ''),
+          bodyHi: String(data.bodyHi || ''),
+          isActive: Boolean(data.isActive),
+        };
+      });
     }
+  } catch {
+    // Fall back to defaults if collection has no entries yet
   }
+
   const raw = localStorage.getItem(CMS_KEY);
   if (!raw) {
     localStorage.setItem(CMS_KEY, JSON.stringify(DEFAULT_CMS));
@@ -218,47 +323,160 @@ export async function getCmsAnnouncements(): Promise<CmsAnnouncement[]> {
 }
 
 export async function saveCmsAnnouncement(item: CmsAnnouncement): Promise<void> {
-  if (supabase) {
-    await supabase.from('cms_content').upsert({
-      key: item.key,
-      title_en: item.titleEn,
-      title_hi: item.titleHi,
-      body_en: item.bodyEn,
-      body_hi: item.bodyHi,
-      is_active: item.isActive,
-      updated_at: new Date().toISOString(),
+  const key = sanitizeDocId(item.key, 'cms');
+  const path = `cmsAnnouncements/${key}`;
+  const cmsRef = doc(db, 'cmsAnnouncements', key);
+  const mutableFields = {
+    titleEn: (item.titleEn.trim() || 'Announcement').slice(0, 160),
+    titleHi: (item.titleHi.trim() || 'सूचना').slice(0, 160),
+    bodyEn: (item.bodyEn.trim() || 'Details').slice(0, 600),
+    bodyHi: (item.bodyHi.trim() || 'विवरण').slice(0, 600),
+    isActive: Boolean(item.isActive),
+    updatedAt: serverTimestamp(),
+  };
+  try {
+    const existingSnap = await getDoc(cmsRef);
+    if (existingSnap.exists()) {
+      await updateDoc(cmsRef, mutableFields);
+    } else {
+      await setDoc(cmsRef, {
+        key,
+        ...mutableFields,
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function submitContactMessage(
+  payload: {
+    name: string;
+    email: string;
+    subject: string;
+    message: string;
+  },
+  userId?: string
+): Promise<void> {
+  if (userId) {
+    const id = sanitizeDocId(undefined, 'msg');
+    const path = `contactMessages/${id}`;
+    try {
+      await setDoc(doc(db, 'contactMessages', id), {
+        id,
+        userId,
+        name: payload.name.trim().slice(0, 120),
+        email: payload.email.trim().slice(0, 120),
+        subject: payload.subject.trim().slice(0, 180),
+        message: payload.message.trim().slice(0, 2000),
+        createdAt: serverTimestamp(),
+      });
+      return;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, path);
+    }
+  }
+
+  const resp = await fetch('/api/contact', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!resp.ok) {
+    const data = (await resp.json().catch(() => ({}))) as { error?: string };
+    throw new Error(data.error || 'Could not submit message.');
+  }
+}
+
+export async function getAdminUsersList(): Promise<
+  Array<{
+    uid: string;
+    fullName: string;
+    email: string;
+    preferredLanguage: string;
+    createdAt: string;
+  }>
+> {
+  const path = 'users';
+  try {
+    const snap = await getDocs(collection(db, path));
+    return snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        uid: d.id,
+        fullName: String(data.fullName || 'User'),
+        email: String(data.email || ''),
+        preferredLanguage: String(data.preferredLanguage || 'en'),
+        createdAt: toIsoString(data.createdAt),
+      };
     });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
   }
-  const all = await getCmsAnnouncements();
-  const updated = all.some((a) => a.key === item.key)
-    ? all.map((a) => (a.key === item.key ? item : a))
-    : [...all, item];
-  localStorage.setItem(CMS_KEY, JSON.stringify(updated));
 }
 
-export async function submitContactMessage(payload: {
-  name: string;
-  email: string;
-  subject: string;
-  message: string;
-}): Promise<void> {
-  if (supabase) {
-    await supabase.from('contact_messages').insert(payload);
-  }
-  const existing = JSON.parse(localStorage.getItem(CONTACT_KEY) || '[]');
-  localStorage.setItem(
-    CONTACT_KEY,
-    JSON.stringify([{ ...payload, id: Date.now(), createdAt: new Date().toISOString() }, ...existing])
-  );
-}
+export async function getAdminContactMessages(): Promise<
+  Array<{
+    id: string;
+    name: string;
+    email: string;
+    subject: string;
+    message: string;
+    createdAt: string;
+  }>
+> {
+  const path = 'contactMessages';
+  let firestoreMsgs: Array<{
+    id: string;
+    name: string;
+    email: string;
+    subject: string;
+    message: string;
+    createdAt: string;
+  }> = [];
 
-export function getDemoContacts(): Array<{
-  id: number;
-  name: string;
-  email: string;
-  subject: string;
-  message: string;
-  createdAt: string;
-}> {
-  return JSON.parse(localStorage.getItem(CONTACT_KEY) || '[]');
+  try {
+    const snap = await getDocs(collection(db, path));
+    firestoreMsgs = snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        name: String(data.name || ''),
+        email: String(data.email || ''),
+        subject: String(data.subject || ''),
+        message: String(data.message || ''),
+        createdAt: toIsoString(data.createdAt),
+      };
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+
+  try {
+    const token = await auth.currentUser?.getIdToken();
+    if (token) {
+      const resp = await fetch('/api/contact', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (resp.ok) {
+        const data = (await resp.json()) as {
+          messages?: Array<{
+            id: string;
+            name: string;
+            email: string;
+            subject: string;
+            message: string;
+            createdAt: string;
+          }>;
+        };
+        if (Array.isArray(data.messages)) {
+          firestoreMsgs = [...data.messages, ...firestoreMsgs];
+        }
+      }
+    }
+  } catch {
+    // ignore guest server fetch if offline
+  }
+
+  return firestoreMsgs.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }

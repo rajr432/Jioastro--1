@@ -1,22 +1,24 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { load } from '@cashfreepayments/cashfree-js';
 import {
   AlertCircle,
   CheckCircle2,
-  Clock,
   CreditCard,
   Loader2,
   Lock,
   PhoneCall,
   Send,
+  ShieldCheck,
   Sparkles,
 } from 'lucide-react';
 import {
   askAiAstrologer,
-  createPaidSession,
-  extendPaidSession,
+  createCashfreeOrder,
+  getApiHealth,
   getSessionStatus,
   sendAstrologerRoomMessage,
+  verifyCashfreeOrder,
 } from '../lib/api';
 import {
   buildWhatsAppRechargeUrl,
@@ -32,12 +34,13 @@ import { useLanguage } from '../contexts/LanguageContext';
 import {
   AstrologerProfile,
   BirthInput,
+  CashfreeCreateOrderResult,
   ChatMessage,
   ConsultationSession,
   KundliData,
-  PaymentMethod,
 } from '../types/astro';
 import { BirthDetailsForm } from '../components/BirthDetailsForm';
+import { CountdownTimer, formatCountdown } from '../components/CountdownTimer';
 import { NorthIndianChart } from '../components/NorthIndianChart';
 import { SEOHead } from '../components/SEOHead';
 import { DisclaimerBanner } from '../components/DisclaimerBanner';
@@ -46,16 +49,10 @@ const AI_EMBLEM = '/src/assets/images/ai_astrologer_emblem_1795711350685.jpg';
 
 type ConsultationStep = 1 | 2 | 3 | 4;
 
-function formatTimer(seconds: number): string {
-  const m = Math.floor(seconds / 60);
-  const s = seconds % 60;
-  return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
-}
-
 export const AiAstrologerPage: React.FC = () => {
   const { lang } = useLanguage();
   const { user } = useAuth();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const initialConsultantId = searchParams.get('consultant') || CONSULTANTS[0].id;
   const [step, setStep] = useState<ConsultationStep>(1);
@@ -68,12 +65,18 @@ export const AiAstrologerPage: React.FC = () => {
       : CONSULTANTS[0].id
   );
   const [selectedMinutes, setSelectedMinutes] = useState<number>(10);
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('upi');
+  const [customerPhone, setCustomerPhone] = useState<string>('');
+  const [customerEmail, setCustomerEmail] = useState<string>(user?.email || '');
+  const [cashfreeConfigured, setCashfreeConfigured] = useState<boolean>(false);
+  const [cashfreeEnv, setCashfreeEnv] = useState<'sandbox' | 'production'>('sandbox');
+
   const [paying, setPaying] = useState(false);
   const [payError, setPayError] = useState('');
+  const [sandboxOrder, setSandboxOrder] = useState<CashfreeCreateOrderResult | null>(null);
 
   const [session, setSession] = useState<ConsultationSession | null>(null);
   const [remainingSeconds, setRemainingSeconds] = useState<number>(0);
+  const [sessionEnded, setSessionEnded] = useState<boolean>(false);
   const [showChartModal, setShowChartModal] = useState(false);
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -90,22 +93,148 @@ export const AiAstrologerPage: React.FC = () => {
   }, [user?.id]);
 
   useEffect(() => {
+    if (user?.email && !customerEmail) {
+      setCustomerEmail(user.email);
+    }
+  }, [user?.email, customerEmail]);
+
+  useEffect(() => {
+    getApiHealth().then((health) => {
+      setCashfreeConfigured(Boolean(health.cashfreeConfigured));
+      if (health.cashfreeEnv) setCashfreeEnv(health.cashfreeEnv);
+    });
+  }, []);
+
+  useEffect(() => {
     const paramId = searchParams.get('consultant');
     if (paramId && CONSULTANTS.some((c) => c.id === paramId)) {
       setSelectedConsultantId(paramId);
     }
   }, [searchParams]);
 
-  // Real 1-second countdown synced against server session.expiresAt
+  const activateUnlockedSession = useCallback(
+    (unlocked: ConsultationSession, chartOverride?: KundliData | null, isExtension = false) => {
+      const targetChart = chartOverride || activeChart;
+      setSession(unlocked);
+      setRemainingSeconds(unlocked.remainingSeconds);
+      setSessionEnded(unlocked.remainingSeconds <= 0);
+      setSandboxOrder(null);
+      setStep(4);
+
+      if (!isExtension) {
+        const isAi = unlocked.consultantType === 'ai';
+        const chartName = targetChart?.input.name || 'Native';
+        const lagnaTxt = targetChart
+          ? lang === 'hi'
+            ? targetChart.lagnaHi
+            : targetChart.lagnaEn
+          : 'Verified Chart';
+        const moonTxt = targetChart
+          ? lang === 'hi'
+            ? targetChart.moonRashiHi
+            : targetChart.moonRashiEn
+          : '';
+        const nakTxt = targetChart
+          ? lang === 'hi'
+            ? targetChart.janmaNakshatraHi
+            : targetChart.janmaNakshatraEn
+          : '';
+
+        setMessages([
+          {
+            id: `welcome-${Date.now()}`,
+            role: 'assistant',
+            timestamp: new Date().toISOString(),
+            content: isAi
+              ? lang === 'hi'
+                ? `नमस्ते ${chartName} जी! Cashfree भुगतान (${unlocked.paymentRef}) सत्यापित हो गया है। आपका ${unlocked.minutes} मिनट का लाइव Gemini AI ज्योतिष परामर्श प्रारंभ हो चुका है।\n\nआपकी कुंडली: ${lagnaTxt} लग्न · ${moonTxt} चंद्र राशि · ${nakTxt} नक्षत्र।\n\nअपना पहला प्रश्न पूछें — करियर, विवाह, धन या जीवन पथ के बारे में कुछ भी पूछ सकते हैं।`
+                : `Namaste ${chartName}! Your Cashfree payment (${unlocked.paymentRef}) is verified and your ${unlocked.minutes}-minute live Gemini AI Vedic consultation is now unlocked.\n\nVerified Kundli: ${lagnaTxt} Lagna${moonTxt ? ` · ${moonTxt} Moon` : ''}${nakTxt ? ` · ${nakTxt} Nakshatra` : ''}.\n\nAsk your first question below about career, marriage, finance, or upcoming planetary themes.`
+              : lang === 'hi'
+                ? `नमस्ते ${chartName} जी! Cashfree भुगतान (${unlocked.paymentRef}) सत्यापित है। आपकी बुकिंग ID ${unlocked.id} (${unlocked.minutes} मिनट · ₹${unlocked.amountInr}) ${unlocked.consultantName} के साथ सक्रिय है।\n\nआप यहाँ अपने प्रश्न लिख सकते हैं और सीधे लाइव परामर्श के लिए नीचे दिए गए WhatsApp (${WHATSAPP_DISPLAY_NUMBER}) बटन से जुड़ सकते हैं।`
+                : `Namaste ${chartName}! Your Cashfree payment (${unlocked.paymentRef}) is verified. Booking ${unlocked.id} (${unlocked.minutes} min · ₹${unlocked.amountInr}) with ${unlocked.consultantName} is active.\n\nLog your questions here or click the WhatsApp (${WHATSAPP_DISPLAY_NUMBER}) button below to connect immediately with your pre-attached Kundli.`,
+          },
+        ]);
+      }
+    },
+    [activeChart, lang]
+  );
+
+  // Restore chart if returning from Cashfree redirect
+  useEffect(() => {
+    if (activeChart) return;
+    try {
+      const stored = sessionStorage.getItem('jioastro_cf_chart');
+      if (stored) {
+        const parsed = JSON.parse(stored) as KundliData;
+        if (parsed?.input?.name) {
+          setActiveChart(parsed);
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [activeChart]);
+
+  // Handle Cashfree return_url redirect (?cf_order_id=...)
+  useEffect(() => {
+    const cfOrderId = searchParams.get('cf_order_id');
+    if (!cfOrderId) return;
+
+    let cancelled = false;
+    setPaying(true);
+    setPayError('');
+
+    let restoredChart = activeChart;
+    if (!restoredChart) {
+      try {
+        const stored = sessionStorage.getItem('jioastro_cf_chart');
+        if (stored) {
+          restoredChart = JSON.parse(stored) as KundliData;
+          setActiveChart(restoredChart);
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+
+    verifyCashfreeOrder({ orderId: cfOrderId })
+      .then((verifiedSession) => {
+        if (cancelled) return;
+        try {
+          sessionStorage.removeItem('jioastro_cf_chart');
+        } catch {
+          // ignore
+        }
+        const cleaned = new URLSearchParams(searchParams);
+        cleaned.delete('cf_order_id');
+        setSearchParams(cleaned, { replace: true });
+        activateUnlockedSession(verifiedSession, restoredChart, false);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setPayError(
+          err instanceof Error ? err.message : 'Unable to verify Cashfree return payment.'
+        );
+      })
+      .finally(() => {
+        if (!cancelled) setPaying(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [searchParams, setSearchParams, activateUnlockedSession, activeChart]);
+
+  // Keep lightweight remainingSeconds mirror for placeholder text
   useEffect(() => {
     if (!session) return;
-    const updateRemaining = () => {
+    const sync = () => {
       const secs = Math.max(0, Math.ceil((session.expiresAt - Date.now()) / 1000));
       setRemainingSeconds(secs);
     };
-    updateRemaining();
-    const timer = window.setInterval(updateRemaining, 1000);
-    return () => window.clearInterval(timer);
+    sync();
+    const id = window.setInterval(sync, 1000);
+    return () => window.clearInterval(id);
   }, [session]);
 
   useEffect(() => {
@@ -116,7 +245,13 @@ export const AiAstrologerPage: React.FC = () => {
     CONSULTANTS.find((c) => c.id === selectedConsultantId) || CONSULTANTS[0];
 
   const totalAmountInr = selectedMinutes * RATE_PER_MIN_INR;
-  const isExpired = Boolean(session && remainingSeconds <= 0);
+  const isExpired = Boolean(session && (sessionEnded || remainingSeconds <= 0));
+
+  const handleSessionExpire = useCallback(() => {
+    setRemainingSeconds(0);
+    setSessionEnded(true);
+    setSession((prev) => (prev ? { ...prev, remainingSeconds: 0, isExpired: true } : prev));
+  }, []);
 
   const handleBirthSubmit = async (birthInput: BirthInput) => {
     const computed = calculateKundli(birthInput);
@@ -132,42 +267,113 @@ export const AiAstrologerPage: React.FC = () => {
     setStep(2);
   };
 
-  const handleStartPaidSession = async () => {
+  const launchCashfreeCheckout = async (order: CashfreeCreateOrderResult, isExtension = false) => {
+    if (!order.cashfreeConfigured) {
+      // Cashfree credentials not yet set in server Secrets -> open clean Sandbox Test Checkout modal
+      setSandboxOrder(order);
+      return;
+    }
+
+    if (activeChart) {
+      try {
+        sessionStorage.setItem('jioastro_cf_chart', JSON.stringify(activeChart));
+      } catch {
+        // ignore quota errors
+      }
+    }
+
+    const cashfree = await load({ mode: order.cashfreeEnv });
+    const result = await cashfree.checkout({
+      paymentSessionId: order.paymentSessionId,
+      redirectTarget: '_modal',
+    });
+
+    if (result?.error) {
+      throw new Error(
+        result.error.message || 'Cashfree payment was cancelled or failed.'
+      );
+    }
+
+    if (result?.redirect) {
+      return;
+    }
+
+    // Verify completed order strictly on the server before unlocking chat
+    const verifiedSession = await verifyCashfreeOrder({ orderId: order.orderId });
+    try {
+      sessionStorage.removeItem('jioastro_cf_chart');
+    } catch {
+      // ignore
+    }
+    activateUnlockedSession(verifiedSession, activeChart, isExtension);
+  };
+
+  const handleStartCashfreeCheckout = async () => {
     if (!activeChart || paying) return;
     setPayError('');
     setPaying(true);
+
     try {
-      const created = await createPaidSession({
+      const order = await createCashfreeOrder({
         consultantType: consultant.type,
         consultantId: consultant.id,
         consultantName: lang === 'hi' ? consultant.nameHi : consultant.nameEn,
         minutes: selectedMinutes,
-        paymentMethod,
         chart: activeChart,
+        customerPhone,
+        customerEmail,
       });
 
-      setSession(created);
-      setRemainingSeconds(created.remainingSeconds);
-      setMessages([
-        {
-          id: `welcome-${Date.now()}`,
-          role: 'assistant',
-          timestamp: new Date().toISOString(),
-          content:
-            consultant.type === 'ai'
-              ? lang === 'hi'
-                ? `नमस्ते ${activeChart.input.name} जी! आपका ${created.minutes} मिनट का लाइव Gemini AI ज्योतिष परामर्श प्रारंभ हो चुका है।\n\nआपकी कुंडली: ${activeChart.lagnaHi} लग्न · ${activeChart.moonRashiHi} चंद्र राशि · ${activeChart.janmaNakshatraHi} नक्षत्र।\n\nअपना पहला प्रश्न पूछें — करियर, विवाह, धन या जीवन पथ के बारे में कुछ भी पूछ सकते हैं।`
-                : `Namaste ${activeChart.input.name}! Your ${created.minutes}-minute live Gemini AI Vedic consultation is now active.\n\nVerified Kundli: ${activeChart.lagnaEn} Lagna · ${activeChart.moonRashiEn} Moon · ${activeChart.janmaNakshatraEn} Nakshatra.\n\nAsk your first question below about career, marriage, finance, or upcoming planetary themes.`
-              : lang === 'hi'
-                ? `नमस्ते ${activeChart.input.name} जी! आपकी बुकिंग ID ${created.id} (${created.minutes} मिनट · ₹${created.amountInr}) ${consultant.nameHi} के साथ सक्रिय है।\n\nआप यहाँ अपने प्रश्न लिख सकते हैं और सीधे लाइव परामर्श के लिए नीचे दिए गए WhatsApp (${WHATSAPP_DISPLAY_NUMBER}) बटन से जुड़ सकते हैं।`
-                : `Namaste ${activeChart.input.name}! Your booking ${created.id} (${created.minutes} min · ₹${created.amountInr}) with ${consultant.nameEn} is active.\n\nLog your questions here or click the WhatsApp (${WHATSAPP_DISPLAY_NUMBER}) button below to connect immediately with your pre-attached Kundli.`,
-        },
-      ]);
-      setStep(4);
+      await launchCashfreeCheckout(order, false);
     } catch (err) {
-      setPayError(err instanceof Error ? err.message : 'Payment initialization failed.');
+      setPayError(
+        err instanceof Error ? err.message : 'Unable to process Cashfree payment.'
+      );
     } finally {
       setPaying(false);
+    }
+  };
+
+  const handleSandboxOrderConfirm = async () => {
+    if (!sandboxOrder || paying) return;
+    setPayError('');
+    setPaying(true);
+    try {
+      const isExtension = Boolean(session && step === 4);
+      const verifiedSession = await verifyCashfreeOrder({
+        orderId: sandboxOrder.orderId,
+        sandboxConfirm: true,
+      });
+      activateUnlockedSession(verifiedSession, activeChart, isExtension);
+    } catch (err) {
+      setPayError(
+        err instanceof Error ? err.message : 'Sandbox payment verification failed.'
+      );
+    } finally {
+      setPaying(false);
+    }
+  };
+
+  const handleExtendWithCashfree = async (extraMinutes: number) => {
+    if (!session || extending) return;
+    setExtending(true);
+    setChatError('');
+    try {
+      const order = await createCashfreeOrder({
+        consultantType: session.consultantType,
+        consultantId: session.consultantId,
+        consultantName: session.consultantName,
+        minutes: extraMinutes,
+        chart: activeChart,
+        customerPhone,
+        customerEmail,
+        extendSessionId: session.id,
+      });
+      await launchCashfreeCheckout(order, true);
+    } catch (err) {
+      setChatError(err instanceof Error ? err.message : 'Unable to extend minutes via Cashfree.');
+    } finally {
+      setExtending(false);
     }
   };
 
@@ -214,6 +420,9 @@ export const AiAstrologerPage: React.FC = () => {
       }
 
       setRemainingSeconds(serverRemaining);
+      if (serverRemaining <= 0) {
+        handleSessionExpire();
+      }
 
       const assistantMsg: ChatMessage = {
         id: `m-${Date.now() + 1}`,
@@ -237,7 +446,7 @@ export const AiAstrologerPage: React.FC = () => {
     } catch (err) {
       const typed = err as Error & { expired?: boolean };
       if (typed.expired) {
-        setRemainingSeconds(0);
+        handleSessionExpire();
         const latest = await getSessionStatus(session.id).catch(() => null);
         if (latest) setSession(latest);
       }
@@ -247,21 +456,6 @@ export const AiAstrologerPage: React.FC = () => {
       );
     } finally {
       setSending(false);
-    }
-  };
-
-  const handleExtend = async (extraMinutes: number) => {
-    if (!session || extending) return;
-    setExtending(true);
-    setChatError('');
-    try {
-      const updated = await extendPaidSession(session.id, extraMinutes);
-      setSession(updated);
-      setRemainingSeconds(updated.remainingSeconds);
-    } catch (err) {
-      setChatError(err instanceof Error ? err.message : 'Unable to extend minutes.');
-    } finally {
-      setExtending(false);
     }
   };
 
@@ -290,16 +484,16 @@ export const AiAstrologerPage: React.FC = () => {
 
   const stepsMeta = [
     { num: 1, en: 'Birth Details', hi: 'जन्म विवरण' },
-    { num: 2, en: 'Select Minutes', hi: 'मिनट चुनें' },
-    { num: 3, en: 'Payment', hi: 'भुगतान' },
+    { num: 2, en: 'Select Duration', hi: 'अवधि चुनें' },
+    { num: 3, en: 'Cashfree Pay', hi: 'Cashfree भुगतान' },
     { num: 4, en: 'Timed Chat', hi: 'लाइव चैट' },
   ];
 
   return (
     <div className="space-y-8">
       <SEOHead
-        title="AI Astrologer & Timed Consultation (₹101/min)"
-        description="Submit your birth details, select consultation minutes at ₹101/min, complete payment, and chat live with Gemini AI or Vedic Astrologers on JioAstro."
+        title="AI Astrologer & Cashfree Timed Consultation (₹101/min)"
+        description="Submit your birth details, select consultation duration (10, 20, 30 mins) at ₹101/min, pay securely with Cashfree Payment Gateway, and unlock timed Gemini AI or Vedic Astrologer chat."
         path="/ai-astrologer"
       />
 
@@ -329,13 +523,12 @@ export const AiAstrologerPage: React.FC = () => {
             </h1>
             <p className="text-xs text-slate-400 mt-0.5">
               {lang === 'hi'
-                ? `जन्म विवरण → मिनट चयन (₹${RATE_PER_MIN_INR}/मि) → भुगतान → उतने ही मिनट लाइव बातचीत`
-                : `Birth Details → Select Minutes (₹${RATE_PER_MIN_INR}/min) → Payment → Timed Consultation`}
+                ? `जन्म विवरण → समय चुनें (₹${RATE_PER_MIN_INR}/मि) → Cashfree भुगतान → लाइव काउंटडाउन चैट`
+                : `Birth Details → Select Duration (₹${RATE_PER_MIN_INR}/min) → Cashfree Checkout → Timed Live Chat`}
             </p>
           </div>
         </div>
 
-        {/* Stepper */}
         <ol className="flex flex-wrap items-center gap-2 text-xs">
           {stepsMeta.map((s) => {
             const active = step === s.num;
@@ -370,8 +563,8 @@ export const AiAstrologerPage: React.FC = () => {
             </h2>
             <p className="text-xs text-slate-400">
               {lang === 'hi'
-                ? 'आपकी कुंडली की सटीक खगोलीय गणना के बाद आप मिनट चुनकर भुगतान कर पाएंगे।'
-                : 'Your exact Lagna, Rashi, Nakshatra, and planetary houses are computed before you select consultation minutes.'}
+                ? 'आपकी कुंडली की सटीक खगोलीय गणना के बाद आप मिनट चुनकर Cashfree से भुगतान कर पाएंगे।'
+                : 'Your exact Lagna, Rashi, Nakshatra, and planetary houses are computed before selecting duration & paying via Cashfree.'}
             </p>
             <BirthDetailsForm
               initialValue={activeChart?.input}
@@ -422,7 +615,7 @@ export const AiAstrologerPage: React.FC = () => {
         </div>
       )}
 
-      {/* STEP 2: SELECT ASTROLOGER & MINUTES */}
+      {/* STEP 2: SELECT ASTROLOGER & DURATION */}
       {step === 2 && activeChart && (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
           <div className="lg:col-span-7 surface-panel rounded-2xl p-6 space-y-5">
@@ -430,7 +623,7 @@ export const AiAstrologerPage: React.FC = () => {
               <h2 className="font-display text-xl font-bold text-amber-200">
                 {lang === 'hi'
                   ? 'चरण 2: ज्योतिषी और समय (मिनट) चुनें'
-                  : 'Step 2: Choose Astrologer & Minutes'}
+                  : 'Step 2: Choose Astrologer & Duration'}
               </h2>
               <button
                 type="button"
@@ -441,7 +634,6 @@ export const AiAstrologerPage: React.FC = () => {
               </button>
             </div>
 
-            {/* Consultant Selection */}
             <div className="space-y-2.5">
               <label className="block text-xs font-semibold text-amber-200">
                 {lang === 'hi' ? 'परामर्शदाता चुनें (₹101/मिनट)' : 'Select Consultant (₹101/min)'}
@@ -475,12 +667,11 @@ export const AiAstrologerPage: React.FC = () => {
               </div>
             </div>
 
-            {/* Minute Selector */}
             <div className="space-y-3 pt-2 border-t border-amber-400/15">
               <label className="block text-xs font-semibold text-amber-200">
                 {lang === 'hi'
-                  ? 'बातचीत का समय (मिनट) चुनें'
-                  : 'Select Consultation Duration (Minutes)'}
+                  ? 'बातचीत का समय (मिनट) चुनें — ₹101/मिनट'
+                  : 'Select Consultation Duration (₹101/min)'}
               </label>
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
@@ -495,9 +686,9 @@ export const AiAstrologerPage: React.FC = () => {
                         : 'border-amber-400/20 bg-slate-950/75 text-slate-200 hover:border-amber-400/50'
                     }`}
                   >
-                    <div className="font-mono text-base tabular-nums">{mins} min</div>
+                    <div className="font-mono text-base tabular-nums">{mins} mins</div>
                     <div className="font-mono text-xs tabular-nums opacity-85">
-                      ₹{mins * RATE_PER_MIN_INR}
+                      ₹{(mins * RATE_PER_MIN_INR).toLocaleString('en-IN')}
                     </div>
                   </button>
                 ))}
@@ -519,19 +710,18 @@ export const AiAstrologerPage: React.FC = () => {
                   }}
                 />
                 <span className="font-mono text-sm font-semibold tabular-nums text-amber-300">
-                  = ₹{totalAmountInr}
+                  = ₹{totalAmountInr.toLocaleString('en-IN')}
                 </span>
               </div>
             </div>
 
             <button type="button" onClick={() => setStep(3)} className="btn-gold w-full py-3">
               {lang === 'hi'
-                ? `भुगतान पर आगे बढ़ें (₹${totalAmountInr})`
-                : `Proceed to Payment (₹${totalAmountInr})`}
+                ? `Cashfree भुगतान पर आगे बढ़ें (₹${totalAmountInr.toLocaleString('en-IN')})`
+                : `Proceed to Cashfree Payment (₹${totalAmountInr.toLocaleString('en-IN')})`}
             </button>
           </div>
 
-          {/* Computed Chart Preview */}
           <div className="lg:col-span-5 surface-panel rounded-2xl p-6 space-y-4">
             <h3 className="font-display text-lg font-bold text-white">
               {activeChart.input.name} · {lang === 'hi' ? 'सत्यापित कुंडली' : 'Verified Kundli'}
@@ -565,23 +755,33 @@ export const AiAstrologerPage: React.FC = () => {
         </div>
       )}
 
-      {/* STEP 3: PAYMENT & WHATSAPP RECHARGE (9696823482) */}
+      {/* STEP 3: CASHFREE PAYMENT GATEWAY & WHATSAPP RECHARGE */}
       {step === 3 && activeChart && (
         <div className="mx-auto max-w-2xl surface-panel rounded-3xl p-6 sm:p-8 space-y-6">
           <div className="flex items-center justify-between border-b border-amber-400/15 pb-4">
-            <h2 className="font-display text-2xl font-bold text-amber-200">
-              {lang === 'hi' ? 'चरण 3: भुगतान और वॉलेट रिचार्ज' : 'Step 3: Checkout & Recharge'}
-            </h2>
+            <div>
+              <h2 className="font-display text-2xl font-bold text-amber-200">
+                {lang === 'hi'
+                  ? 'चरण 3: Cashfree पेमेंट गेटवे'
+                  : 'Step 3: Cashfree Payment Gateway'}
+              </h2>
+              <p className="text-xs text-slate-400 mt-0.5">
+                {cashfreeConfigured
+                  ? `Cashfree PG (${cashfreeEnv === 'production' ? 'Live' : 'Sandbox'}) · UPI, Cards, NetBanking & Wallets`
+                  : lang === 'hi'
+                    ? 'Cashfree सैंडबॉक्स टेस्ट चेकआउट मोड (लाइव कुंजी के लिए .env में Cashfree Keys जोड़ें)'
+                    : 'Cashfree Sandbox Test Checkout active (add CASHFREE_CLIENT_ID & SECRET for live gateway)'}
+              </p>
+            </div>
             <button
               type="button"
               onClick={() => setStep(2)}
               className="text-xs text-slate-400 hover:text-amber-200 underline cursor-pointer"
             >
-              {lang === 'hi' ? 'मिनट बदलें' : 'Change Minutes'}
+              {lang === 'hi' ? 'मिनट बदलें' : 'Change Duration'}
             </button>
           </div>
 
-          {/* Invoice Breakdown */}
           <div className="surface-subtle rounded-2xl p-5 space-y-2.5 text-sm">
             <div className="flex justify-between">
               <span className="text-slate-400">{lang === 'hi' ? 'जातक' : 'Native'}</span>
@@ -607,36 +807,39 @@ export const AiAstrologerPage: React.FC = () => {
             </div>
             <div className="flex justify-between border-t border-amber-400/15 pt-2.5 text-base font-bold">
               <span className="text-amber-200">{lang === 'hi' ? 'कुल देय राशि' : 'Total Payable'}</span>
-              <span className="font-mono tabular-nums text-amber-300">₹{totalAmountInr}</span>
+              <span className="font-mono tabular-nums text-amber-300">
+                ₹{totalAmountInr.toLocaleString('en-IN')}
+              </span>
             </div>
           </div>
 
-          {/* Payment Method Selector */}
-          <div className="space-y-2">
-            <label className="block text-xs font-semibold text-amber-200">
-              {lang === 'hi' ? 'भुगतान माध्यम चुनें' : 'Payment Method'}
-            </label>
-            <div className="grid grid-cols-3 gap-2.5">
-              {(
-                [
-                  { id: 'upi', label: 'UPI / QR' },
-                  { id: 'card', label: 'Card' },
-                  { id: 'wallet', label: 'Wallet' },
-                ] as Array<{ id: PaymentMethod; label: string }>
-              ).map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() => setPaymentMethod(m.id)}
-                  className={`rounded-xl border py-2.5 text-xs font-semibold transition cursor-pointer ${
-                    paymentMethod === m.id
-                      ? 'border-amber-400 bg-purple-900/65 text-amber-200'
-                      : 'border-amber-400/15 bg-slate-950/70 text-slate-300'
-                  }`}
-                >
-                  {m.label}
-                </button>
-              ))}
+          {/* Optional Customer Contact for Cashfree Order Receipt */}
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold text-amber-200">
+                {lang === 'hi' ? 'मोबाइल नंबर (Cashfree रसीद)' : 'Mobile Number (Cashfree Receipt)'}
+              </label>
+              <input
+                type="tel"
+                inputMode="numeric"
+                maxLength={10}
+                placeholder="10-digit mobile number"
+                className="input-cosmic font-mono tabular-nums"
+                value={customerPhone}
+                onChange={(e) => setCustomerPhone(e.target.value.replace(/\D/g, '').slice(0, 10))}
+              />
+            </div>
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold text-amber-200">
+                {lang === 'hi' ? 'ईमेल (वैकल्पिक)' : 'Email (Optional Receipt)'}
+              </label>
+              <input
+                type="email"
+                placeholder="you@example.com"
+                className="input-cosmic"
+                value={customerEmail}
+                onChange={(e) => setCustomerEmail(e.target.value)}
+              />
             </div>
           </div>
 
@@ -652,7 +855,7 @@ export const AiAstrologerPage: React.FC = () => {
           <div className="space-y-3">
             <button
               type="button"
-              onClick={handleStartPaidSession}
+              onClick={handleStartCashfreeCheckout}
               disabled={paying}
               className="btn-gold w-full py-3.5 text-sm"
             >
@@ -663,18 +866,27 @@ export const AiAstrologerPage: React.FC = () => {
               )}
               {paying
                 ? lang === 'hi'
-                  ? 'भुगतान सत्यापित हो रहा है...'
-                  : 'Activating Paid Session...'
+                  ? 'Cashfree चेकआउट खुल रहा है...'
+                  : 'Opening Cashfree Checkout...'
                 : lang === 'hi'
-                  ? `₹${totalAmountInr} भुगतान करें और ${selectedMinutes} मिनट चैट शुरू करें`
-                  : `Pay ₹${totalAmountInr} & Start ${selectedMinutes}-Min Consultation`}
+                  ? `Cashfree से ₹${totalAmountInr.toLocaleString('en-IN')} भुगतान करें (${selectedMinutes} मिनट)`
+                  : `Pay ₹${totalAmountInr.toLocaleString('en-IN')} via Cashfree & Unlock Chat`}
             </button>
 
-            <div className="pt-2 border-t border-amber-400/15 space-y-2 text-center">
+            <div className="flex items-center justify-center gap-2 text-[11px] text-slate-400">
+              <ShieldCheck className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+              <span>
+                {lang === 'hi'
+                  ? 'सर्वर-सत्यापित Cashfree चेकआउट · भुगतान के बाद ही चैट अनलॉक होगी'
+                  : 'Server-verified Cashfree PG v2023-08-01 · Chat unlocks strictly after verification'}
+              </span>
+            </div>
+
+            <div className="pt-3 border-t border-amber-400/15 space-y-2 text-center">
               <p className="text-xs text-slate-400">
                 {lang === 'hi'
                   ? `ज्योतिषी वॉलेट रिचार्ज या सीधे WhatsApp पर भुगतान के लिए:`
-                  : `Need Astrologer Recharge? Redirect directly to WhatsApp (${WHATSAPP_DISPLAY_NUMBER}):`}
+                  : `Prefer Astrologer WhatsApp Recharge? Redirect directly to ${WHATSAPP_DISPLAY_NUMBER}:`}
               </p>
               <a
                 href={whatsappUrl}
@@ -684,7 +896,7 @@ export const AiAstrologerPage: React.FC = () => {
               >
                 <PhoneCall className="h-4 w-4" />
                 {lang === 'hi'
-                  ? `WhatsApp (9696823482) पर ₹${totalAmountInr} रिचार्ज करें`
+                  ? `WhatsApp (9696823482) पर ₹${totalAmountInr.toLocaleString('en-IN')} रिचार्ज करें`
                   : `Astrologer Recharge via WhatsApp (9696823482)`}
               </a>
             </div>
@@ -693,59 +905,57 @@ export const AiAstrologerPage: React.FC = () => {
       )}
 
       {/* STEP 4: ACTIVE TIMED CHAT CONSULTATION */}
-      {step === 4 && session && activeChart && (
+      {step === 4 && session && (
         <div className="space-y-4">
-          {/* Active Session Telemetry Ribbon */}
+          {/* Active Session Header + CountdownTimer */}
           <div className="surface-panel rounded-2xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-4">
             <div className="space-y-0.5">
-              <div className="flex items-center gap-2 text-xs text-slate-300">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-300">
                 <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
                 <span className="font-semibold text-white">{session.consultantName}</span>
                 <span>·</span>
                 <span className="font-mono text-amber-200">{session.id}</span>
                 <span>·</span>
                 <span className="font-mono tabular-nums text-slate-400">
-                  {session.minutes} min (₹{session.amountInr})
+                  {session.minutes} min (₹{session.amountInr.toLocaleString('en-IN')})
                 </span>
               </div>
               <p className="text-xs text-slate-400">
-                {activeChart.input.name} · {activeChart.lagnaEn.split(' ')[0]} Lagna ·{' '}
-                {activeChart.moonRashiEn.split(' ')[0]} Moon · {activeChart.janmaNakshatraEn}
+                {activeChart?.input.name || session.birthSummary?.name || 'Native'} ·{' '}
+                {(activeChart?.lagnaEn || session.birthSummary?.lagna || 'Verified').split(' ')[0]} Lagna ·{' '}
+                {(activeChart?.moonRashiEn || session.birthSummary?.moonRashi || 'Moon').split(' ')[0]} Moon ·{' '}
+                {activeChart?.janmaNakshatraEn || session.birthSummary?.nakshatra || 'Nakshatra'} ·{' '}
+                <span className="font-mono text-slate-300">{session.paymentRef}</span>
               </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-3">
-              <button
-                type="button"
-                onClick={() => setShowChartModal(!showChartModal)}
-                className="btn-royal !py-1.5 !px-3 text-xs"
-              >
-                {showChartModal
-                  ? lang === 'hi'
-                    ? 'कुंडली छुपाएं'
-                    : 'Hide Chart'
-                  : lang === 'hi'
-                    ? 'कुंडली देखें'
-                    : 'View Kundli'}
-              </button>
+              {activeChart && (
+                <button
+                  type="button"
+                  onClick={() => setShowChartModal(!showChartModal)}
+                  className="btn-royal !py-2 !px-3 text-xs"
+                >
+                  {showChartModal
+                    ? lang === 'hi'
+                      ? 'कुंडली छुपाएं'
+                      : 'Hide Chart'
+                    : lang === 'hi'
+                      ? 'कुंडली देखें'
+                      : 'View Kundli'}
+                </button>
+              )}
 
-              <div
-                className={`inline-flex items-center gap-2 rounded-xl border px-3.5 py-1.5 font-mono text-base font-bold tabular-nums ${
-                  isExpired
-                    ? 'border-red-400/50 bg-red-950/60 text-red-200'
-                    : remainingSeconds <= 60
-                      ? 'border-amber-400 bg-amber-950/60 text-amber-300'
-                      : 'border-emerald-400/40 bg-emerald-950/40 text-emerald-200'
-                }`}
-                aria-live="polite"
-              >
-                <Clock className="h-4 w-4" />
-                <span>{formatTimer(remainingSeconds)}</span>
-              </div>
+              <CountdownTimer
+                expiresAt={session.expiresAt}
+                totalMinutes={session.minutes}
+                onExpire={handleSessionExpire}
+                lang={lang}
+              />
             </div>
           </div>
 
-          {showChartModal && (
+          {showChartModal && activeChart && (
             <div className="surface-panel rounded-2xl p-6 grid grid-cols-1 md:grid-cols-2 gap-6 items-center">
               <NorthIndianChart kundli={activeChart} />
               <div className="space-y-2 text-xs">
@@ -828,31 +1038,33 @@ export const AiAstrologerPage: React.FC = () => {
               <div ref={bottomRef} />
             </div>
 
-            {/* Session Expired Banner OR Active Input */}
+            {/* Forced Session End Overlay OR Active Input */}
             {isExpired ? (
-              <div className="border-t border-red-400/30 bg-red-950/30 p-5 space-y-3 text-center">
+              <div className="border-t border-red-400/35 bg-red-950/35 p-5 space-y-3 text-center">
                 <div className="inline-flex items-center gap-2 text-sm font-semibold text-red-200">
                   <Lock className="h-4 w-4" />
                   {lang === 'hi'
-                    ? 'आपका चुना गया समय समाप्त हो गया है। आगे बात करने के लिए रिचार्ज करें।'
-                    : 'Your paid consultation time has ended. Recharge at ₹101/min to continue.'}
+                    ? 'आपका चुना गया समय समाप्त हो गया है। सत्र पुनः खोलने के लिए Cashfree से समय जोड़ें।'
+                    : 'Time ran out — your session has ended. Top up via Cashfree (₹101/min) to resume.'}
                 </div>
                 <div className="flex flex-wrap items-center justify-center gap-2.5">
                   <button
                     type="button"
                     disabled={extending}
-                    onClick={() => handleExtend(5)}
+                    onClick={() => handleExtendWithCashfree(10)}
                     className="btn-gold !py-2 !px-4 text-xs"
                   >
-                    +5 min (₹{5 * RATE_PER_MIN_INR})
+                    <CreditCard className="h-3.5 w-3.5" />
+                    +10 min · ₹{(10 * RATE_PER_MIN_INR).toLocaleString('en-IN')}
                   </button>
                   <button
                     type="button"
                     disabled={extending}
-                    onClick={() => handleExtend(10)}
+                    onClick={() => handleExtendWithCashfree(20)}
                     className="btn-gold !py-2 !px-4 text-xs"
                   >
-                    +10 min (₹{10 * RATE_PER_MIN_INR})
+                    <CreditCard className="h-3.5 w-3.5" />
+                    +20 min · ₹{(20 * RATE_PER_MIN_INR).toLocaleString('en-IN')}
                   </button>
                   <a
                     href={whatsappUrl}
@@ -897,8 +1109,8 @@ export const AiAstrologerPage: React.FC = () => {
                     className="input-cosmic flex-1"
                     placeholder={
                       lang === 'hi'
-                        ? `अपना प्रश्न पूछें (${formatTimer(remainingSeconds)} शेष)...`
-                        : `Ask your question (${formatTimer(remainingSeconds)} remaining)...`
+                        ? `अपना प्रश्न पूछें (${formatCountdown(remainingSeconds)} शेष)...`
+                        : `Ask your question (${formatCountdown(remainingSeconds)} remaining)...`
                     }
                     value={input}
                     onChange={(e) => setInput(e.target.value)}
@@ -915,6 +1127,81 @@ export const AiAstrologerPage: React.FC = () => {
                 </form>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Cashfree Sandbox Test Checkout Modal (Shown when live Cashfree API secrets are not yet set) */}
+      {sandboxOrder && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Cashfree Sandbox Checkout"
+        >
+          <div className="surface-panel w-full max-w-md rounded-3xl p-6 space-y-5 border border-amber-400/35">
+            <div className="flex items-center justify-between border-b border-amber-400/15 pb-3">
+              <div>
+                <p className="text-[11px] font-mono uppercase tracking-wider text-amber-300">
+                  Cashfree Payments · Sandbox Mode
+                </p>
+                <h3 className="font-display text-lg font-bold text-white">
+                  JioAstro Consultation Checkout
+                </h3>
+              </div>
+              <span className="font-mono text-lg font-bold tabular-nums text-amber-300">
+                ₹{sandboxOrder.amountInr.toLocaleString('en-IN')}
+              </span>
+            </div>
+
+            <div className="surface-subtle rounded-2xl p-4 space-y-2 text-xs">
+              <div className="flex justify-between">
+                <span className="text-slate-400">Order ID</span>
+                <span className="font-mono text-slate-200">{sandboxOrder.orderId}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">Session Token</span>
+                <span className="font-mono text-slate-300 truncate max-w-[180px]">
+                  {sandboxOrder.paymentSessionId}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">Purchased Duration</span>
+                <span className="font-mono text-amber-200">{sandboxOrder.minutes} minutes</span>
+              </div>
+            </div>
+
+            <p className="text-xs leading-relaxed text-slate-300">
+              {lang === 'hi'
+                ? 'Cashfree सर्वर कुंजी (.env) अभी सेट नहीं हैं। लाइव चेकआउट के लिए Settings > Secrets में CASHFREE_CLIENT_ID और CASHFREE_CLIENT_SECRET जोड़ें, या सैंडबॉक्स भुगतान स्वीकृत करें:'
+                : 'Live Cashfree server credentials are not configured yet. Authorize this Cashfree Sandbox test payment to verify the order and start your countdown timer:'}
+            </p>
+
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setSandboxOrder(null)}
+                disabled={paying}
+                className="btn-royal flex-1 text-xs"
+              >
+                {lang === 'hi' ? 'रद्द करें' : 'Cancel'}
+              </button>
+              <button
+                type="button"
+                onClick={handleSandboxOrderConfirm}
+                disabled={paying}
+                className="btn-gold flex-1 text-xs"
+              >
+                {paying ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <CheckCircle2 className="h-4 w-4" />
+                )}
+                {lang === 'hi'
+                  ? `₹${sandboxOrder.amountInr} सैंडबॉक्स भुगतान सफल करें`
+                  : `Authorize ₹${sandboxOrder.amountInr}`}
+              </button>
+            </div>
           </div>
         </div>
       )}

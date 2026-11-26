@@ -4,7 +4,7 @@ export const RATE_PER_MIN_INR = 101;
 export const WHATSAPP_RECHARGE_NUMBER = '919696823482';
 export const WHATSAPP_DISPLAY_NUMBER = '+91 9696823482';
 
-export const MINUTE_PACKAGES = [5, 10, 15, 30];
+export const MINUTE_PACKAGES = [5, 10, 20, 30];
 
 export const CONSULTANTS: AstrologerProfile[] = [
   {

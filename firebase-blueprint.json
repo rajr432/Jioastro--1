@@ -1,0 +1,339 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile stored under /users/{userId}. Contains personal profile fields without self-editable RBAC roles.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "preferredLanguage": {
+          "type": "string",
+          "enum": ["en", "hi"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "fullName", "preferredLanguage", "createdAt", "updatedAt"]
+    },
+    "BirthChart": {
+      "title": "BirthChart",
+      "description": "Astronomically calculated Vedic Janma Kundli owned by a specific user.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "dob": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 20
+        },
+        "birthTime": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 10
+        },
+        "locationName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "latitude": {
+          "type": "number"
+        },
+        "longitude": {
+          "type": "number"
+        },
+        "timezoneOffset": {
+          "type": "number"
+        },
+        "lagnaEn": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "moonRashiEn": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "janmaNakshatraEn": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "chartPayload": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "name",
+        "dob",
+        "birthTime",
+        "locationName",
+        "latitude",
+        "longitude",
+        "timezoneOffset",
+        "lagnaEn",
+        "moonRashiEn",
+        "janmaNakshatraEn",
+        "chartPayload",
+        "createdAt"
+      ]
+    },
+    "ChatSessionRecord": {
+      "title": "ChatSessionRecord",
+      "description": "Saved Gemini AI or Astrologer consultation transcript owned by a user.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "chartId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "messages": {
+          "type": "array"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "userId", "title", "messages", "updatedAt"]
+    },
+    "SavedReportRecord": {
+      "title": "SavedReportRecord",
+      "description": "Saved personalized AI Vedic astrology report owned by a user.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "chartName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "reportType": {
+          "type": "string",
+          "enum": ["life", "career", "marriage", "finance", "compatibility"]
+        },
+        "language": {
+          "type": "string",
+          "enum": ["en", "hi"]
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 25000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "userId", "chartName", "reportType", "language", "content", "createdAt"]
+    },
+    "CmsAnnouncement": {
+      "title": "CmsAnnouncement",
+      "description": "Homepage bilingual announcement managed by JioAstro admins.",
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "titleEn": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "titleHi": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "bodyEn": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 600
+        },
+        "bodyHi": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 600
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["key", "titleEn", "titleHi", "bodyEn", "bodyHi", "isActive", "updatedAt"]
+    },
+    "ContactMessage": {
+      "title": "ContactMessage",
+      "description": "User inquiry submitted from the JioAstro contact page.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "userId", "name", "email", "subject", "message", "createdAt"]
+    },
+    "AdminEntry": {
+      "title": "AdminEntry",
+      "description": "Trusted admin grant registry document keyed by user UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profile PII document strictly isolated to owner and admins."
+    },
+    "/users/{userId}/charts/{chartId}": {
+      "schema": { "$ref": "#/entities/BirthChart" },
+      "description": "User-owned saved Vedic Kundli birth charts."
+    },
+    "/users/{userId}/chatSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/ChatSessionRecord" },
+      "description": "User-owned Gemini AI and Astrologer consultation transcripts."
+    },
+    "/users/{userId}/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/SavedReportRecord" },
+      "description": "User-owned AI personalized astrology reports."
+    },
+    "/cmsAnnouncements/{announcementKey}": {
+      "schema": { "$ref": "#/entities/CmsAnnouncement" },
+      "description": "Public homepage announcements writable only by admins."
+    },
+    "/contactMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/ContactMessage" },
+      "description": "Contact submissions creatable by verified users and readable only by admins."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminEntry" },
+      "description": "Admin role grant records readable and writable only by existing admins."
+    }
+  }
+}

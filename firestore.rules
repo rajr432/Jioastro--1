@@ -1,0 +1,256 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'usaa0218@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'fullName', 'preferredLanguage', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'fullName', 'preferredLanguage', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 120
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120
+        && data.preferredLanguage in ['en', 'hi']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBirthChart(data, userId, chartId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'name', 'dob', 'birthTime', 'locationName',
+          'latitude', 'longitude', 'timezoneOffset',
+          'lagnaEn', 'moonRashiEn', 'janmaNakshatraEn', 'chartPayload', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'name', 'dob', 'birthTime', 'locationName',
+          'latitude', 'longitude', 'timezoneOffset',
+          'lagnaEn', 'moonRashiEn', 'janmaNakshatraEn', 'chartPayload', 'createdAt'
+        ])
+        && isValidId(data.id) && data.id == chartId
+        && isValidId(data.userId) && data.userId == userId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.dob is string && data.dob.size() >= 8 && data.dob.size() <= 20
+        && data.birthTime is string && data.birthTime.size() >= 4 && data.birthTime.size() <= 10
+        && data.locationName is string && data.locationName.size() >= 1 && data.locationName.size() <= 120
+        && data.latitude is number
+        && data.longitude is number
+        && data.timezoneOffset is number
+        && data.lagnaEn is string && data.lagnaEn.size() <= 80
+        && data.moonRashiEn is string && data.moonRashiEn.size() <= 80
+        && data.janmaNakshatraEn is string && data.janmaNakshatraEn.size() <= 80
+        && data.chartPayload is map
+        && data.createdAt is timestamp;
+    }
+
+    function isValidChatSession(data, userId, sessionId) {
+      return data.keys().hasAll(['id', 'userId', 'title', 'messages', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'title', 'chartId', 'messages', 'updatedAt'])
+        && isValidId(data.id) && data.id == sessionId
+        && isValidId(data.userId) && data.userId == userId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
+        && (!('chartId' in data) || isValidId(data.chartId))
+        && data.messages is list && data.messages.size() <= 60
+        && (data.messages.size() == 0 || data.messages[0] is map)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSavedReport(data, userId, reportId) {
+      return data.keys().hasAll(['id', 'userId', 'chartName', 'reportType', 'language', 'content', 'createdAt'])
+        && data.keys().hasOnly(['id', 'userId', 'chartName', 'reportType', 'language', 'content', 'createdAt'])
+        && isValidId(data.id) && data.id == reportId
+        && isValidId(data.userId) && data.userId == userId
+        && data.chartName is string && data.chartName.size() >= 1 && data.chartName.size() <= 120
+        && data.reportType in ['life', 'career', 'marriage', 'finance', 'compatibility']
+        && data.language in ['en', 'hi']
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 25000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCmsAnnouncement(data, key) {
+      return data.keys().hasAll(['key', 'titleEn', 'titleHi', 'bodyEn', 'bodyHi', 'isActive', 'updatedAt'])
+        && data.keys().hasOnly(['key', 'titleEn', 'titleHi', 'bodyEn', 'bodyHi', 'isActive', 'updatedAt'])
+        && isValidId(data.key) && data.key == key && data.key.size() <= 64
+        && data.titleEn is string && data.titleEn.size() >= 1 && data.titleEn.size() <= 160
+        && data.titleHi is string && data.titleHi.size() >= 1 && data.titleHi.size() <= 160
+        && data.bodyEn is string && data.bodyEn.size() >= 1 && data.bodyEn.size() <= 600
+        && data.bodyHi is string && data.bodyHi.size() >= 1 && data.bodyHi.size() <= 600
+        && data.isActive is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidContactMessage(data, messageId) {
+      return data.keys().hasAll(['id', 'userId', 'name', 'email', 'subject', 'message', 'createdAt'])
+        && data.keys().hasOnly(['id', 'userId', 'name', 'email', 'subject', 'message', 'createdAt'])
+        && isValidId(data.id) && data.id == messageId
+        && isValidId(data.userId) && data.userId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 120
+        && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 180
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 2000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAdminEntry(data, adminUid) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'createdAt'])
+        && isValidId(data.uid) && data.uid == adminUid
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 120
+        && data.createdAt is timestamp;
+    }
+
+    // Connection diagnostic doc (read-only)
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // User profile PII & private subcollections
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().email == request.auth.token.email
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'preferredLanguage', 'updatedAt']))
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+
+      match /charts/{chartId} {
+        allow get: if isValidId(userId) && isValidId(chartId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && ((isVerifiedUser() && resource.data.userId == request.auth.uid) || isAdmin());
+        allow create: if isValidId(userId) && isValidId(chartId)
+          && isOwner(userId)
+          && isValidBirthChart(incoming(), userId, chartId)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isValidId(userId) && isValidId(chartId)
+          && isValidBirthChart(incoming(), userId, chartId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && (isOwner(userId) || isAdmin())
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'dob', 'birthTime', 'locationName', 'latitude', 'longitude',
+            'timezoneOffset', 'lagnaEn', 'moonRashiEn', 'janmaNakshatraEn', 'chartPayload'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(chartId) && (isOwner(userId) || isAdmin());
+      }
+
+      match /chatSessions/{sessionId} {
+        allow get: if isValidId(userId) && isValidId(sessionId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && ((isVerifiedUser() && resource.data.userId == request.auth.uid) || isAdmin());
+        allow create: if isValidId(userId) && isValidId(sessionId)
+          && isOwner(userId)
+          && isValidChatSession(incoming(), userId, sessionId)
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isValidId(userId) && isValidId(sessionId)
+          && isValidChatSession(incoming(), userId, sessionId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().updatedAt == request.time
+          && (isOwner(userId) || isAdmin())
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'chartId', 'messages', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(sessionId) && (isOwner(userId) || isAdmin());
+      }
+
+      match /reports/{reportId} {
+        allow get: if isValidId(userId) && isValidId(reportId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && ((isVerifiedUser() && resource.data.userId == request.auth.uid) || isAdmin());
+        allow create: if isValidId(userId) && isValidId(reportId)
+          && isOwner(userId)
+          && isValidSavedReport(incoming(), userId, reportId)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(reportId) && (isOwner(userId) || isAdmin());
+      }
+    }
+
+    // Public CMS announcements, admin-managed
+    match /cmsAnnouncements/{announcementKey} {
+      allow get: if isValidId(announcementKey);
+      allow list: if true;
+      allow create: if isValidId(announcementKey)
+        && isAdmin()
+        && isValidCmsAnnouncement(incoming(), announcementKey)
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(announcementKey)
+        && isAdmin()
+        && isValidCmsAnnouncement(incoming(), announcementKey)
+        && incoming().key == existing().key
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['titleEn', 'titleHi', 'bodyEn', 'bodyHi', 'isActive', 'updatedAt']);
+      allow delete: if isValidId(announcementKey) && isAdmin();
+    }
+
+    // Contact messages (verified user create, admin read/delete)
+    match /contactMessages/{messageId} {
+      allow get: if isValidId(messageId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(messageId)
+        && isVerifiedUser()
+        && isValidContactMessage(incoming(), messageId)
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(messageId) && isAdmin();
+    }
+
+    // Admin role documents
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isAdmin() || (isVerifiedUser() && request.auth.uid == adminUid));
+      allow list: if isAdmin();
+      allow create: if isValidId(adminUid)
+        && isAdmin()
+        && isValidAdminEntry(incoming(), adminUid)
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(adminUid) && isAdmin();
+    }
+  }
+}
