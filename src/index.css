@@ -1,0 +1,80 @@
+@import "tailwindcss";
+
+@theme {
+  --color-cosmos-950: #050814;
+  --color-cosmos-900: #070B19;
+  --color-cosmos-800: #0D132B;
+  --color-cosmos-700: #161F42;
+  --color-royal-950: #1A0B3B;
+  --color-royal-900: #2E1065;
+  --color-royal-800: #3B1682;
+  --color-royal-700: #4C1D95;
+  --color-gold-300: #FDE68A;
+  --color-gold-400: #FBBF24;
+  --color-gold-500: #F59E0B;
+  --color-gold-600: #D97706;
+
+  --font-display: "Cinzel", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", "Noto Sans Devanagari", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  body {
+    font-family: var(--font-sans);
+    background-color: #070b19;
+    background-image:
+      radial-gradient(ellipse at 14% 8%, rgba(59, 22, 130, 0.34) 0%, transparent 48%),
+      radial-gradient(ellipse at 86% 18%, rgba(245, 158, 11, 0.08) 0%, transparent 42%),
+      radial-gradient(ellipse at 50% 92%, rgba(46, 16, 101, 0.32) 0%, transparent 55%);
+    background-attachment: fixed;
+    min-height: 100vh;
+    letter-spacing: 0.01em;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.surface-panel {
+  background: linear-gradient(155deg, rgba(13, 19, 43, 0.88), rgba(26, 11, 59, 0.72));
+  border: 1px solid rgba(251, 191, 36, 0.18);
+  backdrop-filter: blur(12px);
+}
+
+.surface-subtle {
+  background: rgba(5, 8, 20, 0.72);
+  border: 1px solid rgba(251, 191, 36, 0.14);
+}
+
+.gold-gradient-text {
+  background: linear-gradient(135deg, #fde68a 0%, #fbbf24 50%, #d97706 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+.btn-gold {
+  @apply inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-300 via-amber-400 to-amber-500 px-5 py-2.5 text-sm font-semibold text-slate-950 transition duration-200 hover:brightness-110 active:scale-[0.98] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer;
+}
+
+.btn-royal {
+  @apply inline-flex items-center justify-center gap-2 rounded-xl border border-amber-400/35 bg-purple-950/70 px-5 py-2.5 text-sm font-semibold text-amber-200 transition duration-200 hover:border-amber-400/70 hover:bg-purple-900/80 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer;
+}
+
+.input-cosmic {
+  @apply w-full rounded-xl border border-amber-400/20 bg-slate-950/85 px-3.5 py-2.5 text-sm text-slate-100 placeholder-slate-400 outline-none transition focus:border-amber-400 focus:ring-1 focus:ring-amber-400/40;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

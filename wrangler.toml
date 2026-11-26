@@ -1,0 +1,7 @@
+name = "jioastro"
+compatibility_date = "2025-11-01"
+pages_build_output_dir = "dist"
+
+[vars]
+GEMINI_MODEL = "gemini-4-hydrogen"
+SITE_URL = "https://jioastro.org"
